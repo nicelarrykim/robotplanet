@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PlayCanvas 해변 스테이지 샘플</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #0d6e96;
+            font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            user-select: none;
+        }
+        #application-canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+        .hud {
+            position: fixed;
+            top: 12px;
+            left: 12px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 12px;
+            border-radius: 12px;
+            background: rgba(13, 33, 51, 0.72);
+            backdrop-filter: blur(6px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            color: #f6fbff;
+            font-size: 12px;
+            line-height: 1.3;
+            z-index: 10;
+        }
+        .hud-title {
+            font-weight: 700;
+            color: #ffd970;
+            margin-right: 4px;
+        }
+        .hud-info {
+            color: #d6edf8;
+        }
+        .hud-btn {
+            appearance: none;
+            border: 0;
+            border-radius: 8px;
+            padding: 6px 10px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            color: #162230;
+            background: #ffd15c;
+            transition: transform 0.1s ease, background 0.15s ease;
+        }
+        .hud-btn:hover {
+            background: #ffe08a;
+        }
+        .hud-btn:active {
+            transform: scale(0.97);
+        }
+        .hud-btn.secondary {
+            background: rgba(255, 255, 255, 0.14);
+            color: #f0f8ff;
+            border: 1px solid rgba(255, 255, 255, 0.22);
+        }
+        .hud-btn.secondary:hover {
+            background: rgba(255, 255, 255, 0.24);
+        }
+    </style>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "playcanvas": "https://cdn.jsdelivr.net/npm/playcanvas@latest/build/playcanvas.mjs"
+        }
+    }
+    </script>
+</head>
+<body>
+    <canvas id="application-canvas"></canvas>
+
+    <div class="hud">
+        <span class="hud-title">해변 샘플 스테이지</span>
+        <span id="stage-stats" class="hud-info">벽: 좌 5 / 우 5</span>
+        <span id="perf-stats" class="hud-info">WASD 이동 · -- FPS</span>
+        <button id="regen-btn" class="hud-btn" type="button">벽 랜덤 재배치 (R)</button>
+        <button id="delay-btn" class="hud-btn secondary" type="button">입력 지연: 0ms</button>
+        <button id="quality-btn" class="hud-btn secondary" type="button">품질: 저사양</button>
+    </div>
+
+    <script type="module" src="./src/main.js"></script>
+</body>
+</html>
