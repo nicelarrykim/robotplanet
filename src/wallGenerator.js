@@ -75,6 +75,14 @@ function canPlaceWall(placedCells, occupiedWithMargin, side, stage, gridCols, gr
             return false;
         }
 
+        // Keep left & right spawn points clear (player spawns right edge, enemy left edge)
+        const spawnLeftX = -stage.halfW + cellSize * 1.4;
+        const spawnRightX = stage.halfW - cellSize * 1.4;
+        const spawnClearR = cellSize * 2.2;
+        if (Math.hypot(cx - spawnLeftX, cz) < spawnClearR || Math.hypot(cx - spawnRightX, cz) < spawnClearR) {
+            return false;
+        }
+
         // Keep strictly on left or right side of the organic center path
         const vNorm = cz / stage.depth + 0.5;
         const pathCenterX = (getPathCenterU(vNorm) - 0.5) * stage.width;

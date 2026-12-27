@@ -1,5 +1,5 @@
-import * as pc from 'playcanvas';
 import { createStageConfig } from './stageConfig.js';
+import { RANDOM_ENEMY_WEAPONS, RANDOM_ENEMY_ARMORS } from './gameData.js';
 import {
     createBeachGroundTexture,
     createSandstoneWallTexture,
@@ -8,41 +8,132 @@ import {
 import { createWaterWaveMaterial } from './waterShader.js';
 import { generateWallLayouts, buildWallEntities } from './wallGenerator.js';
 import { fitCameraToStage } from './cameraFit.js';
-import { createPlayerCharacter } from './playerCharacter.js';
+import { createRobotUnit, resolveCircleAABB } from './robotUnit.js';
+import { createCombatSystem } from './combatSystem.js';
+import { createEnemyAI } from './enemyAI.js';
+import { createUIManager } from './uiManager.js';
 
-const canvas = document.getElementById('application-canvas');
-const statsEl = document.getElementById('stage-stats');
-const perfEl = document.getElementById('perf-stats');
-const regenBtn = document.getElementById('regen-btn');
-const delayBtn = document.getElementById('delay-btn');
-const qualityBtn = document.getElementById('quality-btn');
+const stage = createStageConfig(window.innerWidth / Math.max(1, window.innerHeight));
 
-const app = new pc.Application(canvas, {
-    graphicsDeviceOptions: {
-        antialias: true,
-        alpha: false,
-        powerPreference: 'default'
+// Default player loadout without visiting factory: Fist + No Armor
+const playerLoadout = {
+    weapon: 'fist',
+    armor: 'none'
+};
+
+let highQualityMode = false;
+let gameMode = 'menu'; // 'menu' | 'factory' | 'battle' | 'result'
+let pendingStart = false;
+let engineReady = false;
+
+let pc = null;
+let app = null;
+let cameraEntity = null;
+let sunLight = null;
+let groundEntity = null;
+let waterMat = null;
+let waterEntity = null;
+let cornerPosts = [];
+let wallMaterials = null;
+let wallContainer = null;
+let activeWallMeshes = [];
+let activeWalls = [];
+let wallShadowEntities = [];
+let player = null;
+let enemy = null;
+let enemyAI = null;
+let combat = null;
+
+const keysDown = new Set();
+
+const ui = createUIManager(stage, playerLoadout, {
+    onStartGame: () => {
+        if (!engineReady) {
+            pendingStart = true;
+            ui.setEngineStatus('3D 아레나 로딩 중입니다... 잠시만 기다려주세요.');
+            return;
+        }
+        startBattle();
+    },
+    onRegenerateWalls: () => {
+        if (engineReady && gameMode === 'battle') regenerateWalls();
+    },
+    onToggleQuality: () => {
+        highQualityMode = !highQualityMode;
+        if (engineReady) applyQualitySettings();
+    },
+    onBackToMenu: () => {
+        keysDown.clear();
+        combat?.clearAll();
+        ui.clearPopups();
+        gameMode = 'menu';
+        ui.setScreen('menu');
     }
 });
 
-app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
-app.setCanvasResolution(pc.RESOLUTION_AUTO);
+ui.setScreen('menu');
 
-// Quality mode: Low-spec disables all animations & shadows; High-spec enables both
-let highQualityMode = false;
+function nudgeOutOfWalls(unit, fallbackX, fallbackZ) {
+    const cellHalf = stage.cellSize * 0.485;
+    for (let pass = 0; pass < 2; pass++) {
+        for (const wall of activeWalls) {
+            for (const c of wall.cells) {
+                const [nx, nz] = resolveCircleAABB(
+                    unit.state.x,
+                    unit.state.z,
+                    unit.state.radius,
+                    c.x - cellHalf,
+                    c.x + cellHalf,
+                    c.z - cellHalf,
+                    c.z + cellHalf
+                );
+                unit.state.x = nx;
+                unit.state.z = nz;
+            }
+        }
+    }
+    for (const wall of activeWalls) {
+        for (const c of wall.cells) {
+            const [, , hit] = resolveCircleAABB(
+                unit.state.x, unit.state.z, unit.state.radius * 0.75,
+                c.x - cellHalf, c.x + cellHalf, c.z - cellHalf, c.z + cellHalf
+            );
+            if (hit) {
+                unit.state.x = fallbackX;
+                unit.state.z = fallbackZ;
+                return;
+            }
+        }
+    }
+}
+
+function regenerateWalls() {
+    while (wallContainer.children.length > 0) {
+        wallContainer.children[0].destroy();
+    }
+    for (const mesh of activeWallMeshes) {
+        mesh.destroy();
+    }
+    activeWallMeshes = [];
+    wallShadowEntities = [];
+
+    activeWalls = generateWallLayouts(stage);
+    const built = buildWallEntities(pc, app, wallContainer, activeWalls, stage, wallMaterials, highQualityMode);
+    activeWallMeshes = built.createdMeshes;
+    wallShadowEntities = built.shadowEntities;
+
+    nudgeOutOfWalls(player, stage.halfW - stage.cellSize * 1.4, 0);
+    nudgeOutOfWalls(enemy, -stage.halfW + stage.cellSize * 1.4, 0);
+}
+
 function applyQualitySettings() {
     app.graphicsDevice.maxPixelRatio = highQualityMode ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
-    qualityBtn.textContent = highQualityMode ? '품질: 고사양' : '품질: 저사양';
+    ui.setQualityLabel(highQualityMode);
 
-    if (sunLight?.light) {
-        sunLight.light.castShadows = highQualityMode;
-    }
-    if (groundEntity?.render) {
-        groundEntity.render.receiveShadows = highQualityMode;
-    }
-    if (waterEntity) {
-        waterEntity.enabled = highQualityMode;
-    }
+    if (sunLight?.light) sunLight.light.castShadows = highQualityMode;
+    if (groundEntity?.render) groundEntity.render.receiveShadows = highQualityMode;
+    if (waterEntity) waterEntity.enabled = highQualityMode;
+
     for (const post of cornerPosts) {
         post.render.castShadows = highQualityMode;
         post.render.receiveShadows = highQualityMode;
@@ -57,47 +148,31 @@ function applyQualitySettings() {
         shadowEnt.enabled = highQualityMode;
     }
     player.setQuality(highQualityMode);
+    enemy.setQuality(highQualityMode);
 
     app.resizeCanvas();
 }
 
-const stage = createStageConfig(window.innerWidth / Math.max(1, window.innerHeight));
+function startBattle() {
+    keysDown.clear();
+    combat.clearAll();
+    ui.clearPopups();
+    regenerateWalls();
 
-// 1. Camera (PlayCanvas v2: gammaCorrection & toneMapping live on CameraComponent)
-const cameraEntity = new pc.Entity('MainCamera');
-cameraEntity.addComponent('camera', {
-    clearColor: new pc.Color(0.05, 0.42, 0.59),
-    nearClip: 1.0,
-    farClip: 220,
-    gammaCorrection: pc.GAMMA_SRGB,
-    toneMapping: pc.TONEMAP_FILMIC
-});
-app.root.addChild(cameraEntity);
-fitCameraToStage(cameraEntity, stage, window.innerWidth, window.innerHeight);
+    // Player spawns at stage right edge, facing left (-90 deg)
+    const playerSpawnX = stage.halfW - stage.cellSize * 1.4;
+    player.resetForBattle(playerSpawnX, 0, -90, playerLoadout.weapon, playerLoadout.armor);
 
-// 2. Warm Brawl-style sunlight & ambient fill
-app.scene.ambientLight.set(0.56, 0.62, 0.68);
+    // Enemy spawns at stage left edge, facing right (+90 deg) with random weapon & armor
+    const enemySpawnX = -stage.halfW + stage.cellSize * 1.4;
+    const randWeapon = RANDOM_ENEMY_WEAPONS[Math.floor(Math.random() * RANDOM_ENEMY_WEAPONS.length)];
+    const randArmor = RANDOM_ENEMY_ARMORS[Math.floor(Math.random() * RANDOM_ENEMY_ARMORS.length)];
+    enemy.resetForBattle(enemySpawnX, 0, 90, randWeapon, randArmor);
+    enemyAI.reset();
 
-const sunLight = new pc.Entity('SunLight');
-sunLight.addComponent('light', {
-    type: 'directional',
-    color: new pc.Color(1.0, 0.96, 0.88),
-    intensity: 1.35,
-    castShadows: false,
-    shadowResolution: 1024,
-    shadowDistance: 85,
-    numCascades: 1,
-    shadowBias: 0.04,
-    normalOffsetBias: 0.03,
-    shadowIntensity: 0.42
-});
-sunLight.setLocalEulerAngles(54, 32, 0);
-app.root.addChild(sunLight);
-
-// 3. Procedural Beach Ground (Top = sand, Bottom 1/5 = ocean, Center = path ~1/20 width)
-const device = app.graphicsDevice;
-const totalW = stage.width * stage.surroundScaleX;
-const totalD = stage.depth * stage.surroundScaleZ;
+    gameMode = 'battle';
+    ui.setScreen('battle');
+}
 
 function createGroundQuadMesh(device, minX, maxX, minZ, maxZ) {
     const mesh = new pc.Mesh(device);
@@ -127,258 +202,304 @@ function createGroundQuadMesh(device, minX, maxX, minZ, maxZ) {
     return mesh;
 }
 
-const beachTexture = createBeachGroundTexture(pc, device, stage);
-const groundMat = new pc.StandardMaterial();
-groundMat.diffuse = new pc.Color(1, 1, 1);
-groundMat.diffuseMap = beachTexture;
-groundMat.gloss = 0.08;
-groundMat.metalness = 0.0;
-groundMat.useMetalness = false;
-groundMat.update();
-
-const groundMesh = createGroundQuadMesh(device, -totalW * 0.5, totalW * 0.5, -totalD * 0.5, totalD * 0.5);
-const groundEntity = new pc.Entity('BeachGround');
-groundEntity.addComponent('render', {
-    meshInstances: [new pc.MeshInstance(groundMesh, groundMat)],
-    castShadows: false,
-    receiveShadows: false
-});
-app.root.addChild(groundEntity);
-
-// 4. Animated Shoreline Foam & Ocean Shimmer Layer (High-spec mode only, ocean zone only)
-const waterMat = createWaterWaveMaterial(pc, stage);
-const waterMesh = createGroundQuadMesh(device, -totalW * 0.5, totalW * 0.5, stage.depth * 0.20, totalD * 0.5);
-const waterEntity = new pc.Entity('WaterWaves');
-waterEntity.setLocalPosition(0, 0.025, 0);
-waterEntity.addComponent('render', {
-    meshInstances: [new pc.MeshInstance(waterMesh, waterMat)],
-    castShadows: false,
-    receiveShadows: false
-});
-waterEntity.enabled = false;
-app.root.addChild(waterEntity);
-
-// 5. Subtle Corner Marker Posts so exact stage rectangle boundaries are clear
-const postMat = new pc.StandardMaterial();
-postMat.diffuse = new pc.Color(0.58, 0.36, 0.20);
-postMat.gloss = 0.12;
-postMat.update();
-
-const postMesh = pc.Mesh.fromGeometry(device, new pc.CylinderGeometry({
-    radius: stage.cellSize * 0.16,
-    height: stage.wallHeight * 0.55,
-    heightSegments: 1,
-    capSegments: 10
-}));
-
-const cornerCoords = [
-    [-stage.halfW, -stage.halfD],
-    [stage.halfW, -stage.halfD],
-    [-stage.halfW, stage.halfD],
-    [stage.halfW, stage.halfD]
-];
-const cornerPosts = [];
-for (let i = 0; i < cornerCoords.length; i++) {
-    const [cx, cz] = cornerCoords[i];
-    const post = new pc.Entity(`StageCorner_${i}`);
-    post.setLocalPosition(cx, stage.wallHeight * 0.275, cz);
-    post.addComponent('render', {
-        meshInstances: [new pc.MeshInstance(postMesh, postMat)],
-        castShadows: false,
-        receiveShadows: false
-    });
-    app.root.addChild(post);
-    cornerPosts.push(post);
-}
-
-// 5. Shared Stylized Wall Materials (Sandstone + Driftwood)
-const sandstoneTex = createSandstoneWallTexture(pc, device);
-const driftwoodTex = createDriftwoodWallTexture(pc, device);
-
-const sandstoneBody = new pc.StandardMaterial();
-sandstoneBody.diffuseMap = sandstoneTex;
-sandstoneBody.diffuse = new pc.Color(0.98, 0.92, 0.84);
-sandstoneBody.gloss = 0.1;
-sandstoneBody.update();
-
-const sandstoneCap = new pc.StandardMaterial();
-sandstoneCap.diffuseMap = sandstoneTex;
-sandstoneCap.diffuse = new pc.Color(1.0, 0.97, 0.90);
-sandstoneCap.emissive = new pc.Color(0.08, 0.05, 0.02);
-sandstoneCap.gloss = 0.16;
-sandstoneCap.update();
-
-const driftwoodBody = new pc.StandardMaterial();
-driftwoodBody.diffuseMap = driftwoodTex;
-driftwoodBody.diffuse = new pc.Color(0.95, 0.88, 0.80);
-driftwoodBody.gloss = 0.12;
-driftwoodBody.update();
-
-const driftwoodCap = new pc.StandardMaterial();
-driftwoodCap.diffuseMap = driftwoodTex;
-driftwoodCap.diffuse = new pc.Color(1.0, 0.93, 0.84);
-driftwoodCap.emissive = new pc.Color(0.06, 0.03, 0.01);
-driftwoodCap.gloss = 0.18;
-driftwoodCap.update();
-
-const contactShadow = new pc.StandardMaterial();
-contactShadow.diffuse = new pc.Color(0.32, 0.22, 0.11);
-contactShadow.opacity = 0.34;
-contactShadow.blendType = pc.BLEND_NORMAL;
-contactShadow.depthWrite = false;
-contactShadow.gloss = 0;
-contactShadow.update();
-
-const wallMaterials = {
-    sandstoneBody,
-    sandstoneCap,
-    driftwoodBody,
-    driftwoodCap,
-    contactShadow
-};
-
-// 6. Random Wall Container & Player Character
-const wallContainer = new pc.Entity('WallsContainer');
-app.root.addChild(wallContainer);
-let activeWallMeshes = [];
-let activeWalls = [];
-let wallShadowEntities = [];
-
-const player = createPlayerCharacter(pc, app, stage);
-
-function regenerateWalls() {
-    while (wallContainer.children.length > 0) {
-        wallContainer.children[0].destroy();
+async function loadPlayCanvasModule() {
+    try {
+        return await import('playcanvas');
+    } catch (primaryErr) {
+        console.warn('Primary PlayCanvas CDN failed, trying unpkg fallback...', primaryErr);
+        return await import('https://unpkg.com/playcanvas@2/build/playcanvas.mjs');
     }
-    for (const mesh of activeWallMeshes) {
-        mesh.destroy();
-    }
-    activeWallMeshes = [];
-    wallShadowEntities = [];
-
-    activeWalls = generateWallLayouts(stage);
-    const built = buildWallEntities(pc, app, wallContainer, activeWalls, stage, wallMaterials, highQualityMode);
-    activeWallMeshes = built.createdMeshes;
-    wallShadowEntities = built.shadowEntities;
-    player.ensureClearOfWalls(activeWalls);
-
-    const countBy = (side, type) => activeWalls.filter((w) => w.side === side && w.type === type).length;
-    const leftTotal = activeWalls.filter((w) => w.side === 'left').length;
-    const rightTotal = activeWalls.filter((w) => w.side === 'right').length;
-    const sCount = countBy('left', 'straight') + countBy('right', 'straight');
-    const b1Count = countBy('left', 'bend1') + countBy('right', 'bend1');
-    const b2Count = countBy('left', 'bend2') + countBy('right', 'bend2');
-
-    statsEl.textContent = `벽: 좌 ${leftTotal} / 우 ${rightTotal} (1자 ${sCount} · 1꺾임 ${b1Count} · 2꺾임 ${b2Count})`;
 }
 
-regenerateWalls();
-applyQualitySettings();
+async function initEngine() {
+    try {
+        pc = await loadPlayCanvasModule();
 
-// 8. WASD Input (using e.code so Korean IME mode works seamlessly) + Optional Delay Probe
-const keysDown = new Set();
-const delaySteps = [0, 50, 100, 150];
-let delayIndex = 0;
-let simulatedDelayMs = 0;
-const inputQueue = [];
-
-function computeRawMoveDir() {
-    const x = (keysDown.has('KeyD') ? 1 : 0) - (keysDown.has('KeyA') ? 1 : 0);
-    const z = (keysDown.has('KeyS') ? 1 : 0) - (keysDown.has('KeyW') ? 1 : 0);
-    return [x, z];
-}
-
-function recordInputSample() {
-    if (simulatedDelayMs > 0) {
-        const [x, z] = computeRawMoveDir();
-        inputQueue.push({
-            readyAt: performance.now() + simulatedDelayMs,
-            x,
-            z
+        const canvas = document.getElementById('application-canvas');
+        app = new pc.Application(canvas, {
+            graphicsDeviceOptions: {
+                antialias: true,
+                alpha: false,
+                powerPreference: 'default'
+            }
         });
+
+        app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
+        app.setCanvasResolution(pc.RESOLUTION_AUTO);
+
+        cameraEntity = new pc.Entity('MainCamera');
+        cameraEntity.addComponent('camera', {
+            clearColor: new pc.Color(0.05, 0.42, 0.59),
+            nearClip: 1.0,
+            farClip: 220,
+            gammaCorrection: pc.GAMMA_SRGB,
+            toneMapping: pc.TONEMAP_FILMIC
+        });
+        app.root.addChild(cameraEntity);
+        fitCameraToStage(cameraEntity, stage, window.innerWidth, window.innerHeight);
+
+        app.scene.ambientLight.set(0.56, 0.62, 0.68);
+
+        sunLight = new pc.Entity('SunLight');
+        sunLight.addComponent('light', {
+            type: 'directional',
+            color: new pc.Color(1.0, 0.96, 0.88),
+            intensity: 1.35,
+            castShadows: false,
+            shadowResolution: 1024,
+            shadowDistance: 85,
+            numCascades: 1,
+            shadowBias: 0.04,
+            normalOffsetBias: 0.03,
+            shadowIntensity: 0.42
+        });
+        sunLight.setLocalEulerAngles(54, 32, 0);
+        app.root.addChild(sunLight);
+
+        const device = app.graphicsDevice;
+        const totalW = stage.width * stage.surroundScaleX;
+        const totalD = stage.depth * stage.surroundScaleZ;
+
+        const beachTexture = createBeachGroundTexture(pc, device, stage);
+        const groundMat = new pc.StandardMaterial();
+        groundMat.diffuse = new pc.Color(1, 1, 1);
+        groundMat.diffuseMap = beachTexture;
+        groundMat.gloss = 0.08;
+        groundMat.metalness = 0.0;
+        groundMat.useMetalness = false;
+        groundMat.update();
+
+        const groundMesh = createGroundQuadMesh(device, -totalW * 0.5, totalW * 0.5, -totalD * 0.5, totalD * 0.5);
+        groundEntity = new pc.Entity('BeachGround');
+        groundEntity.addComponent('render', {
+            meshInstances: [new pc.MeshInstance(groundMesh, groundMat)],
+            castShadows: false,
+            receiveShadows: false
+        });
+        app.root.addChild(groundEntity);
+
+        waterMat = createWaterWaveMaterial(pc, stage);
+        const waterMesh = createGroundQuadMesh(device, -totalW * 0.5, totalW * 0.5, stage.depth * 0.20, totalD * 0.5);
+        waterEntity = new pc.Entity('WaterWaves');
+        waterEntity.setLocalPosition(0, 0.025, 0);
+        waterEntity.addComponent('render', {
+            meshInstances: [new pc.MeshInstance(waterMesh, waterMat)],
+            castShadows: false,
+            receiveShadows: false
+        });
+        waterEntity.enabled = false;
+        app.root.addChild(waterEntity);
+
+        const postMat = new pc.StandardMaterial();
+        postMat.diffuse = new pc.Color(0.58, 0.36, 0.20);
+        postMat.gloss = 0.12;
+        postMat.update();
+
+        const postMesh = pc.Mesh.fromGeometry(device, new pc.CylinderGeometry({
+            radius: stage.cellSize * 0.16,
+            height: stage.wallHeight * 0.55,
+            heightSegments: 1,
+            capSegments: 10
+        }));
+
+        const cornerCoords = [
+            [-stage.halfW, -stage.halfD],
+            [stage.halfW, -stage.halfD],
+            [-stage.halfW, stage.halfD],
+            [stage.halfW, stage.halfD]
+        ];
+        cornerPosts = [];
+        for (let i = 0; i < cornerCoords.length; i++) {
+            const [cx, cz] = cornerCoords[i];
+            const post = new pc.Entity(`StageCorner_${i}`);
+            post.setLocalPosition(cx, stage.wallHeight * 0.275, cz);
+            post.addComponent('render', {
+                meshInstances: [new pc.MeshInstance(postMesh, postMat)],
+                castShadows: false,
+                receiveShadows: false
+            });
+            app.root.addChild(post);
+            cornerPosts.push(post);
+        }
+
+        const sandstoneTex = createSandstoneWallTexture(pc, device);
+        const driftwoodTex = createDriftwoodWallTexture(pc, device);
+
+        const sandstoneBody = new pc.StandardMaterial();
+        sandstoneBody.diffuseMap = sandstoneTex;
+        sandstoneBody.diffuse = new pc.Color(0.98, 0.92, 0.84);
+        sandstoneBody.gloss = 0.1;
+        sandstoneBody.update();
+
+        const sandstoneCap = new pc.StandardMaterial();
+        sandstoneCap.diffuseMap = sandstoneTex;
+        sandstoneCap.diffuse = new pc.Color(1.0, 0.97, 0.90);
+        sandstoneCap.emissive = new pc.Color(0.08, 0.05, 0.02);
+        sandstoneCap.gloss = 0.16;
+        sandstoneCap.update();
+
+        const driftwoodBody = new pc.StandardMaterial();
+        driftwoodBody.diffuseMap = driftwoodTex;
+        driftwoodBody.diffuse = new pc.Color(0.95, 0.88, 0.80);
+        driftwoodBody.gloss = 0.12;
+        driftwoodBody.update();
+
+        const driftwoodCap = new pc.StandardMaterial();
+        driftwoodCap.diffuseMap = driftwoodTex;
+        driftwoodCap.diffuse = new pc.Color(1.0, 0.93, 0.84);
+        driftwoodCap.emissive = new pc.Color(0.06, 0.03, 0.01);
+        driftwoodCap.gloss = 0.18;
+        driftwoodCap.update();
+
+        const contactShadow = new pc.StandardMaterial();
+        contactShadow.diffuse = new pc.Color(0.32, 0.22, 0.11);
+        contactShadow.opacity = 0.34;
+        contactShadow.blendType = pc.BLEND_NORMAL;
+        contactShadow.depthWrite = false;
+        contactShadow.gloss = 0;
+        contactShadow.update();
+
+        wallMaterials = {
+            sandstoneBody,
+            sandstoneCap,
+            driftwoodBody,
+            driftwoodCap,
+            contactShadow
+        };
+
+        wallContainer = new pc.Entity('WallsContainer');
+        app.root.addChild(wallContainer);
+
+        player = createRobotUnit(pc, app, stage, { isEnemy: false });
+        enemy = createRobotUnit(pc, app, stage, { isEnemy: true });
+        enemyAI = createEnemyAI(stage);
+        combat = createCombatSystem(pc, app, stage, (x, z, text, kind) => {
+            ui.spawnFloatingPopup(x, z, text, kind);
+        });
+
+        regenerateWalls();
+        player.resetForBattle(stage.halfW - stage.cellSize * 1.4, 0, -90, playerLoadout.weapon, playerLoadout.armor);
+        enemy.resetForBattle(-stage.halfW + stage.cellSize * 1.4, 0, 90, 'gun', 'standard');
+        applyQualitySettings();
+
+        let elapsed = 0;
+        let fpsAccum = 0;
+        let frameCount = 0;
+        let lastFpsText = '-- FPS';
+
+        app.on('update', (dt) => {
+            const safeDt = Math.min(dt, 0.05);
+
+            if (highQualityMode) {
+                elapsed += safeDt;
+                waterMat.setParameter('uTime', elapsed);
+            }
+
+            fpsAccum += dt;
+            frameCount += 1;
+            if (fpsAccum >= 0.35) {
+                const avgMs = (fpsAccum / frameCount) * 1000;
+                const fps = Math.round(frameCount / fpsAccum);
+                lastFpsText = `${fps} FPS (${avgMs.toFixed(1)}ms)`;
+                fpsAccum = 0;
+                frameCount = 0;
+            }
+
+            if (gameMode !== 'battle') {
+                return;
+            }
+
+            const dirX = (keysDown.has('KeyD') ? 1 : 0) - (keysDown.has('KeyA') ? 1 : 0);
+            const dirZ = (keysDown.has('KeyS') ? 1 : 0) - (keysDown.has('KeyW') ? 1 : 0);
+            const guardHeld = keysDown.has('KeyN') && player.state.weapon === 'sword';
+
+            if (keysDown.has('KeyJ') && player.state.attackCooldown <= 0 && player.state.reloadTimer <= 0) {
+                combat.tryAttack(player, enemy, activeWalls);
+            }
+
+            player.update(safeDt, dirX, dirZ, guardHeld, activeWalls, highQualityMode);
+
+            const aiCmd = enemyAI.update(safeDt, enemy, player, combat, activeWalls);
+            enemy.update(safeDt, aiCmd.dirX, aiCmd.dirZ, aiCmd.guardHeld, activeWalls, highQualityMode);
+
+            combat.update(safeDt, player, enemy, activeWalls);
+            ui.updateBattleHUD(pc, safeDt, cameraEntity.camera, player, enemy, lastFpsText);
+
+            if (player.state.hp <= 0 || enemy.state.hp <= 0) {
+                keysDown.clear();
+                gameMode = 'result';
+                ui.showResult(enemy.state.hp <= 0, player.state, enemy.state);
+            }
+        });
+
+        app.start();
+        engineReady = true;
+        ui.setEngineStatus('아레나 준비 완료 — 게임 시작 또는 공장을 선택하세요.');
+
+        if (pendingStart && gameMode === 'menu') {
+            pendingStart = false;
+            startBattle();
+        }
+    } catch (err) {
+        console.error('Failed to initialize PlayCanvas arena:', err);
+        ui.setEngineStatus(`초기화 오류: ${err?.message || err}`, true);
     }
 }
 
-let delayedDirX = 0;
-let delayedDirZ = 0;
-
-regenBtn.addEventListener('click', regenerateWalls);
-delayBtn.addEventListener('click', () => {
-    delayIndex = (delayIndex + 1) % delaySteps.length;
-    simulatedDelayMs = delaySteps[delayIndex];
-    inputQueue.length = 0;
-    [delayedDirX, delayedDirZ] = computeRawMoveDir();
-    delayBtn.textContent = `입력 지연: ${simulatedDelayMs}ms`;
-});
-qualityBtn.addEventListener('click', () => {
-    highQualityMode = !highQualityMode;
-    applyQualitySettings();
-});
 window.addEventListener('keydown', (e) => {
+    if (!engineReady || gameMode !== 'battle') return;
+
     if (e.code === 'KeyR') {
         regenerateWalls();
         return;
     }
-    if (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD') {
-        if (!keysDown.has(e.code)) {
-            keysDown.add(e.code);
-            recordInputSample();
+    if (e.code === 'KeyJ') {
+        keysDown.add(e.code);
+        combat.tryAttack(player, enemy, activeWalls);
+        return;
+    }
+    if (e.code === 'KeyN') {
+        keysDown.add(e.code);
+        if (player.state.weapon === 'gun') {
+            combat.tryReload(player);
         }
+        return;
+    }
+    if (e.code === 'KeyM') {
+        if (player.state.armor === 'camo') {
+            const res = player.activateCamo();
+            if (res === true) {
+                ui.spawnFloatingPopup(player.state.x, player.state.z, '위장 성공! (적 미감지 10초)', 'camo');
+            } else if (res === false) {
+                ui.spawnFloatingPopup(player.state.x, player.state.z, '위장 실패! (적이 감지함)', 'warn');
+            } else if (player.state.camoCooldown > 0) {
+                ui.spawnFloatingPopup(
+                    player.state.x,
+                    player.state.z,
+                    `위장 쿨타임 ${Math.ceil(player.state.camoCooldown)}초`,
+                    'info'
+                );
+            }
+        }
+        return;
+    }
+    if (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD') {
+        keysDown.add(e.code);
     }
 });
+
 window.addEventListener('keyup', (e) => {
-    if (keysDown.delete(e.code)) {
-        recordInputSample();
-    }
+    keysDown.delete(e.code);
 });
+
 window.addEventListener('blur', () => {
     keysDown.clear();
-    inputQueue.length = 0;
-    delayedDirX = 0;
-    delayedDirZ = 0;
 });
+
 window.addEventListener('resize', () => {
+    if (!engineReady) return;
     app.resizeCanvas();
     fitCameraToStage(cameraEntity, stage, window.innerWidth, window.innerHeight);
 });
 
-let elapsed = 0;
-let fpsAccum = 0;
-let frameCount = 0;
-
-app.on('update', (dt) => {
-    const safeDt = Math.min(dt, 0.05);
-    if (highQualityMode) {
-        elapsed += safeDt;
-        waterMat.setParameter('uTime', elapsed);
-    }
-
-    let dirX = 0;
-    let dirZ = 0;
-    if (simulatedDelayMs === 0) {
-        [dirX, dirZ] = computeRawMoveDir();
-    } else {
-        const now = performance.now();
-        while (inputQueue.length > 0 && inputQueue[0].readyAt <= now) {
-            const sample = inputQueue.shift();
-            delayedDirX = sample.x;
-            delayedDirZ = sample.z;
-        }
-        dirX = delayedDirX;
-        dirZ = delayedDirZ;
-    }
-
-    player.update(safeDt, dirX, dirZ, activeWalls, highQualityMode);
-
-    fpsAccum += dt;
-    frameCount += 1;
-    if (fpsAccum >= 0.35) {
-        const avgMs = (fpsAccum / frameCount) * 1000;
-        const fps = Math.round(frameCount / fpsAccum);
-        perfEl.textContent = `WASD 이동 · ${fps} FPS (${avgMs.toFixed(1)}ms)`;
-        fpsAccum = 0;
-        frameCount = 0;
-    }
-});
-
-app.start();
+initEngine();

@@ -1,0 +1,381 @@
+import { WEAPONS } from './gameData.js';
+
+export function segmentIntersectsAABB(x1, z1, x2, z2, minX, maxX, minZ, maxZ) {
+    let t0 = 0;
+    let t1 = 1;
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+
+    const checks = [
+        [-dx, x1 - minX],
+        [dx, maxX - x1],
+        [-dz, z1 - minZ],
+        [dz, maxZ - z1]
+    ];
+
+    for (const [p, q] of checks) {
+        if (Math.abs(p) < 1e-8) {
+            if (q < 0) return false;
+        } else {
+            const r = q / p;
+            if (p < 0) {
+                if (r > t1) return false;
+                if (r > t0) t0 = r;
+            } else {
+                if (r < t0) return false;
+                if (r < t1) t1 = r;
+            }
+        }
+    }
+    return t0 <= t1;
+}
+
+export function hasLineOfSight(x1, z1, x2, z2, walls, stage) {
+    const cellHalf = stage.cellSize * 0.485;
+    for (const wall of walls) {
+        for (const c of wall.cells) {
+            if (segmentIntersectsAABB(
+                x1, z1, x2, z2,
+                c.x - cellHalf, c.x + cellHalf,
+                c.z - cellHalf, c.z + cellHalf
+            )) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+function pointHitsWall(x, z, walls, stage, pad = 0) {
+    const cellHalf = stage.cellSize * 0.485 + pad;
+    for (const wall of walls) {
+        for (const c of wall.cells) {
+            if (x >= c.x - cellHalf && x <= c.x + cellHalf && z >= c.z - cellHalf && z <= c.z + cellHalf) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+export function createCombatSystem(pc, app, stage, onFloatingEvent) {
+    const device = app.graphicsDevice;
+    const s = stage.cellSize;
+    const fxRoot = new pc.Entity('CombatFXRoot');
+    app.root.addChild(fxRoot);
+
+    const makeMat = (color, emissive, opacity = 1) => {
+        const mat = new pc.StandardMaterial();
+        mat.diffuse = color;
+        mat.emissive = emissive;
+        mat.gloss = 0.1;
+        if (opacity < 1) {
+            mat.opacity = opacity;
+            mat.blendType = pc.BLEND_NORMAL;
+            mat.depthWrite = false;
+        }
+        mat.update();
+        return mat;
+    };
+
+    const playerBulletMat = makeMat(new pc.Color(0.3, 0.95, 1.0), new pc.Color(0.2, 0.85, 1.0));
+    const enemyBulletMat = makeMat(new pc.Color(1.0, 0.42, 0.28), new pc.Color(0.95, 0.28, 0.15));
+    const bombProjMat = makeMat(new pc.Color(0.22, 0.22, 0.26), new pc.Color(0.85, 0.25, 0.05));
+    const explosionMat = makeMat(new pc.Color(1.0, 0.62, 0.18), new pc.Color(1.0, 0.45, 0.10), 0.72);
+    const slashMat = makeMat(new pc.Color(0.9, 0.98, 1.0), new pc.Color(0.55, 0.88, 1.0), 0.75);
+    const blockSparkMat = makeMat(new pc.Color(0.45, 0.95, 1.0), new pc.Color(0.35, 0.90, 1.0), 0.85);
+
+    const bulletMesh = pc.Mesh.fromGeometry(device, new pc.SphereGeometry({
+        radius: s * 0.11,
+        latitudeBands: 8,
+        longitudeBands: 10
+    }));
+    const bombMesh = pc.Mesh.fromGeometry(device, new pc.SphereGeometry({
+        radius: s * 0.17,
+        latitudeBands: 10,
+        longitudeBands: 12
+    }));
+    const fxSphereMesh = pc.Mesh.fromGeometry(device, new pc.SphereGeometry({
+        radius: 1.0,
+        latitudeBands: 10,
+        longitudeBands: 14
+    }));
+    const slashMesh = pc.Mesh.fromGeometry(device, new pc.BoxGeometry({
+        halfExtents: new pc.Vec3(s * 0.55, s * 0.05, s * 0.22)
+    }));
+
+    const bullets = [];
+    const bombs = [];
+    const bursts = [];
+
+    function emitEvent(x, z, text, kind) {
+        if (onFloatingEvent) {
+            onFloatingEvent(x, z, text, kind);
+        }
+    }
+
+    function spawnBurst(x, y, z, startScale, endScale, duration, mat) {
+        const entity = new pc.Entity('CombatBurst');
+        entity.setLocalPosition(x, y, z);
+        entity.setLocalScale(startScale, startScale, startScale);
+        entity.addComponent('render', {
+            meshInstances: [new pc.MeshInstance(fxSphereMesh, mat)],
+            castShadows: false,
+            receiveShadows: false
+        });
+        fxRoot.addChild(entity);
+        bursts.push({ entity, startScale, endScale, age: 0, duration });
+    }
+
+    function applyDamage(target, baseDamage) {
+        const absorbed = target.state.armor === 'standard' ? 2 : 0;
+        const dmg = Math.max(0, baseDamage - absorbed);
+        target.state.hp = Math.max(0, target.state.hp - dmg);
+        target.triggerHitFlash();
+        const label = absorbed > 0 ? `-${dmg} (갑옷 -${absorbed})` : `-${dmg}`;
+        emitEvent(target.state.x, target.state.z, label, target.state.isEnemy ? 'hit-enemy' : 'hit-player');
+        return dmg;
+    }
+
+    function tryReload(unit) {
+        if (unit.state.weapon !== 'gun') return false;
+        if (unit.state.reloadTimer > 0) return false;
+        if (unit.state.ammo >= WEAPONS.gun.maxAmmo) return false;
+        unit.state.reloadTimer = WEAPONS.gun.reloadTime;
+        emitEvent(unit.state.x, unit.state.z, '재장전 중...', 'info');
+        return true;
+    }
+
+    function tryAttack(attacker, defender, walls) {
+        const st = attacker.state;
+        if (st.hp <= 0 || st.attackCooldown > 0 || st.reloadTimer > 0 || st.guarding) {
+            return { fired: false, reason: 'busy' };
+        }
+
+        const weapon = WEAPONS[st.weapon] || WEAPONS.fist;
+        const [fx, fz] = attacker.getForwardVector();
+
+        if (weapon.id === 'gun') {
+            if (st.ammo <= 0) {
+                emitEvent(st.x, st.z, '탄약 부족! (N 재장전)', 'warn');
+                st.attackCooldown = 0.25;
+                return { fired: false, reason: 'empty' };
+            }
+            st.ammo -= 1;
+            st.attackCooldown = weapon.cooldown;
+
+            const spawnX = st.x + fx * (st.radius + s * 0.12);
+            const spawnZ = st.z + fz * (st.radius + s * 0.12);
+            const bEntity = new pc.Entity('Bullet');
+            bEntity.setLocalPosition(spawnX, s * 0.52, spawnZ);
+            bEntity.addComponent('render', {
+                meshInstances: [new pc.MeshInstance(bulletMesh, st.isEnemy ? enemyBulletMat : playerBulletMat)],
+                castShadows: false,
+                receiveShadows: false
+            });
+            fxRoot.addChild(bEntity);
+
+            const bSpeed = weapon.bulletSpeedFactor * s;
+            bullets.push({
+                entity: bEntity,
+                ownerIsEnemy: st.isEnemy,
+                x: spawnX,
+                z: spawnZ,
+                vx: fx * bSpeed,
+                vz: fz * bSpeed,
+                traveled: 0,
+                maxDist: weapon.bulletRangeFactor * s,
+                damage: weapon.damage
+            });
+            return { fired: true, weapon: 'gun' };
+        }
+
+        if (weapon.id === 'sword' || weapon.id === 'fist') {
+            st.attackCooldown = weapon.cooldown;
+            st.swingTimer = 0.18;
+
+            // Quick visual slash indicator in front of attacker
+            const slashEnt = new pc.Entity('MeleeSlash');
+            slashEnt.setLocalPosition(st.x + fx * s * 0.65, s * 0.48, st.z + fz * s * 0.65);
+            slashEnt.setLocalEulerAngles(0, st.facingDeg, 0);
+            const scale = weapon.id === 'sword' ? 1.15 : 0.72;
+            slashEnt.setLocalScale(scale, 1, scale);
+            slashEnt.addComponent('render', {
+                meshInstances: [new pc.MeshInstance(slashMesh, slashMat)],
+                castShadows: false,
+                receiveShadows: false
+            });
+            fxRoot.addChild(slashEnt);
+            bursts.push({ entity: slashEnt, startScale: scale, endScale: scale * 1.2, age: 0, duration: 0.13, keepScaleY: true });
+
+            if (defender && defender.state.hp > 0) {
+                const dx = defender.state.x - st.x;
+                const dz = defender.state.z - st.z;
+                const dist = Math.hypot(dx, dz);
+                const maxReach = weapon.rangeFactor * s + defender.state.radius;
+                if (dist <= maxReach) {
+                    const cosHalf = Math.cos(((weapon.arcDeg * 0.5) * Math.PI) / 180);
+                    const dot = dist < 1e-4 ? 1 : (dx / dist) * fx + (dz / dist) * fz;
+                    if (dot >= cosHalf && hasLineOfSight(st.x, st.z, defender.state.x, defender.state.z, walls, stage)) {
+                        applyDamage(defender, weapon.damage);
+                    }
+                }
+            }
+            return { fired: true, weapon: weapon.id };
+        }
+
+        if (weapon.id === 'bomb') {
+            // One-time use bomb: switch immediately to fist after throwing
+            const startX = st.x + fx * s * 0.35;
+            const startZ = st.z + fz * s * 0.35;
+            const targetDist = weapon.throwDistFactor * s;
+            const endX = Math.max(-stage.halfW + s * 0.4, Math.min(stage.halfW - s * 0.4, st.x + fx * targetDist));
+            const endZ = Math.max(-stage.halfD + s * 0.4, Math.min(stage.halfD - s * 0.4, st.z + fz * targetDist));
+
+            const bombEnt = new pc.Entity('ThrownBomb');
+            bombEnt.setLocalPosition(startX, s * 0.6, startZ);
+            bombEnt.addComponent('render', {
+                meshInstances: [new pc.MeshInstance(bombMesh, bombProjMat)],
+                castShadows: false,
+                receiveShadows: false
+            });
+            fxRoot.addChild(bombEnt);
+
+            bombs.push({
+                entity: bombEnt,
+                ownerIsEnemy: st.isEnemy,
+                startX,
+                startZ,
+                endX,
+                endZ,
+                age: 0,
+                duration: weapon.flightTime,
+                radius: weapon.explosionRadiusFactor * s,
+                damage: weapon.damage
+            });
+
+            st.weapon = 'fist';
+            st.attackCooldown = 0.25;
+            attacker.syncVisualEquipment();
+            emitEvent(st.x, st.z, '폭탄 투척! (주먹 전환)', 'info');
+            return { fired: true, weapon: 'bomb' };
+        }
+
+        return { fired: false };
+    }
+
+    function clearAll() {
+        for (const b of bullets) b.entity.destroy();
+        for (const b of bombs) b.entity.destroy();
+        for (const f of bursts) f.entity.destroy();
+        bullets.length = 0;
+        bombs.length = 0;
+        bursts.length = 0;
+    }
+
+    function update(dt, player, enemy, walls) {
+        const units = [player, enemy];
+
+        // 1. Update bullets
+        for (let i = bullets.length - 1; i >= 0; i--) {
+            const b = bullets[i];
+            const stepX = b.vx * dt;
+            const stepZ = b.vz * dt;
+            b.x += stepX;
+            b.z += stepZ;
+            b.traveled += Math.hypot(stepX, stepZ);
+            b.entity.setLocalPosition(b.x, s * 0.52, b.z);
+
+            let remove = false;
+            if (
+                b.traveled >= b.maxDist ||
+                Math.abs(b.x) > stage.halfW ||
+                Math.abs(b.z) > stage.halfD ||
+                pointHitsWall(b.x, b.z, walls, stage, s * 0.05)
+            ) {
+                spawnBurst(b.x, s * 0.5, b.z, s * 0.12, s * 0.28, 0.12, slashMat);
+                remove = true;
+            } else {
+                const target = b.ownerIsEnemy ? player : enemy;
+                if (target && target.state.hp > 0) {
+                    const dist = Math.hypot(b.x - target.state.x, b.z - target.state.z);
+                    if (dist <= target.state.radius + s * 0.12) {
+                        // Sword frontal block check (N held with sword)
+                        let blocked = false;
+                        if (target.state.guarding && target.state.weapon === 'sword') {
+                            const [tx, tz] = target.getForwardVector();
+                            const bMag = Math.hypot(b.vx, b.vz) || 1;
+                            // Incoming direction toward defender's front is opposite of bullet velocity
+                            const dot = (-b.vx / bMag) * tx + (-b.vz / bMag) * tz;
+                            if (dot >= Math.cos((70 * Math.PI) / 180)) {
+                                blocked = true;
+                            }
+                        }
+
+                        if (blocked) {
+                            spawnBurst(b.x, s * 0.55, b.z, s * 0.16, s * 0.45, 0.16, blockSparkMat);
+                            emitEvent(target.state.x, target.state.z, '총알 방어!', 'block');
+                        } else {
+                            applyDamage(target, b.damage);
+                        }
+                        remove = true;
+                    }
+                }
+            }
+
+            if (remove) {
+                b.entity.destroy();
+                bullets.splice(i, 1);
+            }
+        }
+
+        // 2. Update arcing bombs
+        for (let i = bombs.length - 1; i >= 0; i--) {
+            const bm = bombs[i];
+            bm.age += dt;
+            const t = Math.min(1, bm.age / bm.duration);
+            const curX = bm.startX + (bm.endX - bm.startX) * t;
+            const curZ = bm.startZ + (bm.endZ - bm.startZ) * t;
+            const arcY = s * 0.6 + Math.sin(t * Math.PI) * s * 2.1;
+            bm.entity.setLocalPosition(curX, arcY, curZ);
+
+            const hitWallEarly = t > 0.15 && t < 0.96 && pointHitsWall(curX, curZ, walls, stage, s * 0.08);
+            if (t >= 1 || hitWallEarly) {
+                spawnBurst(curX, s * 0.4, curZ, s * 0.35, bm.radius, 0.34, explosionMat);
+
+                const victim = bm.ownerIsEnemy ? player : enemy;
+                if (victim && victim.state.hp > 0) {
+                    const dist = Math.hypot(victim.state.x - curX, victim.state.z - curZ);
+                    if (dist <= bm.radius + victim.state.radius * 0.5) {
+                        applyDamage(victim, bm.damage);
+                    }
+                }
+
+                bm.entity.destroy();
+                bombs.splice(i, 1);
+            }
+        }
+
+        // 3. Update visual bursts
+        for (let i = bursts.length - 1; i >= 0; i--) {
+            const fx = bursts[i];
+            fx.age += dt;
+            const t = Math.min(1, fx.age / fx.duration);
+            const sc = fx.startScale + (fx.endScale - fx.startScale) * t;
+            fx.entity.setLocalScale(sc, fx.keepScaleY ? 1 : sc, sc);
+            if (t >= 1) {
+                fx.entity.destroy();
+                bursts.splice(i, 1);
+            }
+        }
+
+        return units;
+    }
+
+    return {
+        tryAttack,
+        tryReload,
+        clearAll,
+        update
+    };
+}
