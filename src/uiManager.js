@@ -1,4 +1,5 @@
 import { WEAPONS, ARMORS, FACTORY_TABS } from './gameData.js';
+import { getShoreV, getPathCenterU, getPathHalfWidthU } from './stageConfig.js';
 
 export function createUIManager(stage, loadout, callbacks) {
     const worldOverlay = document.getElementById('world-overlay');
@@ -23,6 +24,16 @@ export function createUIManager(stage, loadout, callbacks) {
 
     const perfEl = document.getElementById('perf-stats');
     const qualityBtn = document.getElementById('quality-btn');
+    const minimapCanvas = document.getElementById('minimap-canvas');
+    const minimapCtx = minimapCanvas.getContext('2d');
+    const minimapBase = document.createElement('canvas');
+    const minimapW = 160;
+    const minimapH = Math.max(76, Math.round(minimapW * (stage.depth / stage.width)));
+    minimapCanvas.width = minimapW;
+    minimapCanvas.height = minimapH;
+    minimapBase.width = minimapW;
+    minimapBase.height = minimapH;
+    const minimapBaseCtx = minimapBase.getContext('2d');
     const resultBadge = document.getElementById('result-badge');
     const resultTitle = document.getElementById('result-title');
     const resultDesc = document.getElementById('result-desc');
@@ -211,7 +222,79 @@ export function createUIManager(stage, loadout, callbacks) {
                 pills.push('<span class="pill camo-ok">M 위장 준비</span>');
             }
         }
+        if (st.visionFovDeg) {
+            const holdInfo = st.visionHoldTimer > 0 && st.visionFovDeg > 90
+                ? ` (${st.visionHoldTimer.toFixed(1)}s)`
+                : '';
+            pills.push(`<span class="pill">시야 ${st.visionFovDeg}°${holdInfo}</span>`);
+        }
         return pills.join('');
+    }
+
+    function updateMinimapWalls(walls) {
+        const ctx = minimapBaseCtx;
+        ctx.fillStyle = '#e5be6a';
+        ctx.fillRect(0, 0, minimapW, minimapH);
+
+        // Center road
+        ctx.fillStyle = '#f8ecd0';
+        for (let py = 0; py < minimapH; py++) {
+            const v = py / minimapH;
+            const cx = getPathCenterU(v) * minimapW;
+            const hw = getPathHalfWidthU(v) * minimapW;
+            ctx.fillRect(cx - hw, py, hw * 2, 1.5);
+        }
+
+        // Curved ocean (bottom ~1/5)
+        ctx.fillStyle = '#1ca0c7';
+        ctx.beginPath();
+        ctx.moveTo(0, minimapH);
+        for (let px = 0; px <= minimapW; px += 2) {
+            const u = px / minimapW;
+            ctx.lineTo(px, getShoreV(u) * minimapH);
+        }
+        ctx.lineTo(minimapW, minimapH);
+        ctx.closePath();
+        ctx.fill();
+
+        // Walls
+        const cellW = (stage.cellSize / stage.width) * minimapW;
+        const cellH = (stage.cellSize / stage.depth) * minimapH;
+        for (const wall of walls) {
+            const isWood = wall.style === 'driftwood';
+            for (const c of wall.cells) {
+                const mx = (c.x / stage.width + 0.5) * minimapW - cellW * 0.5;
+                const my = (c.z / stage.depth + 0.5) * minimapH - cellH * 0.5;
+                ctx.fillStyle = isWood ? '#7e4822' : '#9c622b';
+                ctx.fillRect(mx, my, cellW + 0.5, cellH + 0.5);
+                ctx.fillStyle = isWood ? '#b5733c' : '#d69750';
+                ctx.fillRect(mx + 0.8, my + 0.8, Math.max(1, cellW - 1.6), Math.max(1, cellH - 1.6));
+            }
+        }
+    }
+
+    function drawMinimapDot(unit, color) {
+        if (unit.state.hp <= 0) return;
+        const mx = (unit.state.x / stage.width + 0.5) * minimapW;
+        const my = (unit.state.z / stage.depth + 0.5) * minimapH;
+        const rad = (unit.state.facingDeg * Math.PI) / 180;
+
+        // Tiny facing indicator
+        minimapCtx.strokeStyle = '#ffffff';
+        minimapCtx.lineWidth = 1.6;
+        minimapCtx.beginPath();
+        minimapCtx.moveTo(mx, my);
+        minimapCtx.lineTo(mx + Math.sin(rad) * 7, my + Math.cos(rad) * 7);
+        minimapCtx.stroke();
+
+        // Dot
+        minimapCtx.fillStyle = color;
+        minimapCtx.strokeStyle = '#ffffff';
+        minimapCtx.lineWidth = 1.5;
+        minimapCtx.beginPath();
+        minimapCtx.arc(mx, my, 4.2, 0, Math.PI * 2);
+        minimapCtx.fill();
+        minimapCtx.stroke();
     }
 
     let tempScreen = null;
@@ -224,13 +307,15 @@ export function createUIManager(stage, loadout, callbacks) {
         return tempScreen;
     }
 
-    function updateUnitOverlay(pc, tag, unit, cameraComp, labelPrefix) {
+    function updateUnitOverlay(pc, tag, unit, cameraComp, labelPrefix, isVisibleToViewer = true) {
         const st = unit.state;
-        const visible = st.hp > 0 && !(st.isEnemy && st.camoActive && st.camoSuccess);
+        const visible = isVisibleToViewer && st.hp > 0;
         tag.el.classList.toggle('hidden', !visible);
         if (!visible) return;
 
-        const screen = projectToScreen(pc, cameraComp, st.x, stage.wallHeight * 1.38, st.z);
+        // Read directly from the synced 3D entity position so the HUD tag and robot mesh never separate
+        const entityPos = unit.entity.getLocalPosition();
+        const screen = projectToScreen(pc, cameraComp, entityPos.x, stage.wallHeight * 1.38, entityPos.z);
         tag.el.style.left = `${screen.x}px`;
         tag.el.style.top = `${screen.y}px`;
         tag.hpFill.style.width = `${Math.max(0, (st.hp / st.maxHp) * 100)}%`;
@@ -241,22 +326,38 @@ export function createUIManager(stage, loadout, callbacks) {
         tag.labelEl.textContent = `${labelPrefix} ${st.hp}${suffix}`;
     }
 
-    function updateBattleHUD(pc, dt, cameraComp, player, enemy, fpsText) {
+    function updateBattleHUD(pc, dt, cameraComp, player, enemy, fpsText, visibilityState = {}) {
         const ps = player.state;
         const es = enemy.state;
+        const playerSeesEnemy = visibilityState.playerSeesEnemy ?? false;
+        const aiSeesPlayer = visibilityState.aiSeesPlayer ?? false;
+        const aiHasLkp = visibilityState.aiHasLkp ?? false;
 
         pHpText.textContent = `${ps.hp} / ${ps.maxHp}`;
         pHpFill.style.width = `${Math.max(0, (ps.hp / ps.maxHp) * 100)}%`;
-        pMetaEl.innerHTML = formatUnitPills(ps);
+        const pSightPill = aiSeesPlayer
+            ? '<span class="pill camo-fail">적에게 발각됨</span>'
+            : (aiHasLkp
+                ? '<span class="pill accent">적 마지막 위치 수색</span>'
+                : '<span class="pill camo-ok">적 시야 밖</span>');
+        pMetaEl.innerHTML = formatUnitPills(ps) + pSightPill;
 
         eHpText.textContent = `${es.hp} / ${es.maxHp}`;
         eHpFill.style.width = `${Math.max(0, (es.hp / es.maxHp) * 100)}%`;
-        eMetaEl.innerHTML = formatUnitPills(es);
+        const eSightPill = playerSeesEnemy
+            ? '<span class="pill">내 시야에 포착</span>'
+            : '<span class="pill accent">내 시야 밖 (미니맵 참고)</span>';
+        eMetaEl.innerHTML = formatUnitPills(es) + eSightPill;
 
         if (fpsText) perfEl.textContent = fpsText;
 
-        updateUnitOverlay(pc, playerTag, player, cameraComp, '나');
-        updateUnitOverlay(pc, enemyTag, enemy, cameraComp, '적');
+        // Render minimap: static terrain/walls + player blue dot + enemy red dot
+        minimapCtx.drawImage(minimapBase, 0, 0);
+        drawMinimapDot(enemy, '#ff3b3b');
+        drawMinimapDot(player, '#2699ff');
+
+        updateUnitOverlay(pc, playerTag, player, cameraComp, '나', true);
+        updateUnitOverlay(pc, enemyTag, enemy, cameraComp, '적', playerSeesEnemy);
 
         for (let i = floatingPopups.length - 1; i >= 0; i--) {
             const p = floatingPopups[i];
@@ -302,6 +403,7 @@ export function createUIManager(stage, loadout, callbacks) {
         setScreen,
         showResult,
         spawnFloatingPopup,
+        updateMinimapWalls,
         updateBattleHUD,
         clearPopups,
         setQualityLabel: (highQuality) => {

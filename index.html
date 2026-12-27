@@ -83,26 +83,62 @@
             z-index: 10;
         }
         .hud-top {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            gap: 12px;
+            display: grid;
+            grid-template-columns: 1fr auto 1fr;
+            align-items: start;
+            gap: 10px;
             padding: 10px 14px;
         }
         .combatants-bar {
             display: flex;
             flex-wrap: wrap;
-            gap: 10px;
+            gap: 8px;
             pointer-events: auto;
+            justify-self: start;
         }
         .status-card {
-            min-width: 240px;
-            padding: 8px 12px;
+            min-width: 190px;
+            max-width: 245px;
+            padding: 7px 10px;
             border-radius: 12px;
             background: rgba(12, 28, 44, 0.80);
             border: 1px solid rgba(255, 255, 255, 0.16);
             backdrop-filter: blur(6px);
         }
+        .minimap-box {
+            justify-self: center;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+            padding: 6px;
+            border-radius: 12px;
+            background: rgba(12, 28, 44, 0.86);
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+            pointer-events: auto;
+        }
+        #minimap-canvas {
+            display: block;
+            border-radius: 6px;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+        }
+        .minimap-legend {
+            display: flex;
+            gap: 10px;
+            font-size: 10px;
+            color: #d6ecfa;
+        }
+        .dot-blue, .dot-red {
+            display: inline-block;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            margin-right: 3px;
+            vertical-align: middle;
+        }
+        .dot-blue { background: #2699ff; border: 1px solid #fff; }
+        .dot-red { background: #ff3b3b; border: 1px solid #fff; }
         .status-card.player { border-left: 4px solid #35dcff; }
         .status-card.enemy { border-left: 4px solid #ff5f52; }
         .status-head {
@@ -145,6 +181,7 @@
         .pill.camo-fail { background: rgba(255, 92, 92, 0.28); color: #ffb3b3; }
 
         .hud-controls {
+            justify-self: end;
             display: flex;
             flex-wrap: wrap;
             align-items: center;
@@ -400,6 +437,14 @@
                     </div>
                     <div class="hp-bar"><div id="e-hp-fill" class="hp-fill enemy"></div></div>
                     <div id="e-meta" class="status-meta"></div>
+                </div>
+            </div>
+
+            <div class="minimap-box">
+                <canvas id="minimap-canvas" width="160" height="90"></canvas>
+                <div class="minimap-legend">
+                    <span><i class="dot-blue"></i>나</span>
+                    <span><i class="dot-red"></i>적</span>
                 </div>
             </div>
 

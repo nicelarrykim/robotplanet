@@ -1,5 +1,5 @@
 import { createStageConfig } from './stageConfig.js';
-import { RANDOM_ENEMY_WEAPONS, RANDOM_ENEMY_ARMORS } from './gameData.js';
+import { GAME_CONSTANTS, RANDOM_ENEMY_WEAPONS, RANDOM_ENEMY_ARMORS } from './gameData.js';
 import {
     createBeachGroundTexture,
     createSandstoneWallTexture,
@@ -9,9 +9,10 @@ import { createWaterWaveMaterial } from './waterShader.js';
 import { generateWallLayouts, buildWallEntities } from './wallGenerator.js';
 import { fitCameraToStage } from './cameraFit.js';
 import { createRobotUnit, resolveCircleAABB } from './robotUnit.js';
-import { createCombatSystem } from './combatSystem.js';
+import { createCombatSystem, isTargetInVisionCone, updateVisionFovState } from './combatSystem.js';
 import { createEnemyAI } from './enemyAI.js';
 import { createUIManager } from './uiManager.js';
+import { createVisionConeVisualizer } from './visionCone.js';
 
 const stage = createStageConfig(window.innerWidth / Math.max(1, window.innerHeight));
 
@@ -43,6 +44,8 @@ let player = null;
 let enemy = null;
 let enemyAI = null;
 let combat = null;
+let playerVisionCone = null;
+let enemyVisionCone = null;
 
 const keysDown = new Set();
 
@@ -66,12 +69,48 @@ const ui = createUIManager(stage, playerLoadout, {
         keysDown.clear();
         combat?.clearAll();
         ui.clearPopups();
+        enemy?.setVisible(true);
+        enemyVisionCone?.setVisible(true);
+        playerVisionCone?.setVisible(true);
         gameMode = 'menu';
         ui.setScreen('menu');
     }
 });
 
 ui.setScreen('menu');
+
+function resolveUnitSeparation(unitA, unitB, walls) {
+    if (!unitA || !unitB || unitA.state.hp <= 0 || unitB.state.hp <= 0) return;
+    const a = unitA.state;
+    const b = unitB.state;
+    const minDist = a.radius + b.radius + stage.cellSize * 0.04;
+
+    for (let pass = 0; pass < 3; pass++) {
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const dist = Math.hypot(dx, dz);
+
+        if (dist < minDist) {
+            const nx = dist > 1e-6 ? dx / dist : 1;
+            const nz = dist > 1e-6 ? dz / dist : 0;
+            const overlap = minDist - dist;
+            const wA = a.guarding && !b.guarding ? 0.25 : (!a.guarding && b.guarding ? 0.75 : 0.5);
+            const wB = 1 - wA;
+            a.x -= nx * overlap * wA;
+            a.z -= nz * overlap * wA;
+            b.x += nx * overlap * wB;
+            b.z += nz * overlap * wB;
+
+            unitA.clampAndCollide(walls);
+            unitB.clampAndCollide(walls);
+        } else {
+            break;
+        }
+    }
+
+    unitA.syncTransform();
+    unitB.syncTransform();
+}
 
 function nudgeOutOfWalls(unit, fallbackX, fallbackZ) {
     const cellHalf = stage.cellSize * 0.485;
@@ -101,10 +140,12 @@ function nudgeOutOfWalls(unit, fallbackX, fallbackZ) {
             if (hit) {
                 unit.state.x = fallbackX;
                 unit.state.z = fallbackZ;
+                unit.syncTransform();
                 return;
             }
         }
     }
+    unit.syncTransform();
 }
 
 function regenerateWalls() {
@@ -112,7 +153,9 @@ function regenerateWalls() {
         wallContainer.children[0].destroy();
     }
     for (const mesh of activeWallMeshes) {
-        mesh.destroy();
+        if (mesh && mesh.refCount > 0) {
+            mesh.destroy();
+        }
     }
     activeWallMeshes = [];
     wallShadowEntities = [];
@@ -124,6 +167,8 @@ function regenerateWalls() {
 
     nudgeOutOfWalls(player, stage.halfW - stage.cellSize * 1.4, 0);
     nudgeOutOfWalls(enemy, -stage.halfW + stage.cellSize * 1.4, 0);
+    resolveUnitSeparation(player, enemy, activeWalls);
+    ui.updateMinimapWalls(activeWalls);
 }
 
 function applyQualitySettings() {
@@ -169,6 +214,15 @@ function startBattle() {
     const randArmor = RANDOM_ENEMY_ARMORS[Math.floor(Math.random() * RANDOM_ENEMY_ARMORS.length)];
     enemy.resetForBattle(enemySpawnX, 0, 90, randWeapon, randArmor);
     enemyAI.reset();
+
+    const maxRange = stage.cellSize * GAME_CONSTANTS.VISION_RANGE_FACTOR;
+    const startPlayerSeesEnemy = isTargetInVisionCone(player, enemy, activeWalls, stage, player.state.visionFovDeg, maxRange);
+    updateVisionFovState(player.state, startPlayerSeesEnemy, 0);
+    enemy.setVisible(startPlayerSeesEnemy);
+    playerVisionCone?.setVisible(true);
+    playerVisionCone?.update(player, activeWalls, startPlayerSeesEnemy, false);
+    enemyVisionCone?.setVisible(startPlayerSeesEnemy);
+    enemyVisionCone?.update(enemy, activeWalls, false, false);
 
     gameMode = 'battle';
     ui.setScreen('battle');
@@ -216,13 +270,24 @@ async function initEngine() {
         pc = await loadPlayCanvasModule();
 
         const canvas = document.getElementById('application-canvas');
-        app = new pc.Application(canvas, {
-            graphicsDeviceOptions: {
-                antialias: true,
-                alpha: false,
-                powerPreference: 'default'
-            }
-        });
+        try {
+            app = new pc.Application(canvas, {
+                graphicsDeviceOptions: {
+                    antialias: true,
+                    alpha: false,
+                    powerPreference: 'default'
+                }
+            });
+        } catch (aaErr) {
+            console.warn('WebGL2 init with antialias=true failed, retrying with antialias=false...', aaErr);
+            app = new pc.Application(canvas, {
+                graphicsDeviceOptions: {
+                    antialias: false,
+                    alpha: false,
+                    powerPreference: 'default'
+                }
+            });
+        }
 
         app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
         app.setCanvasResolution(pc.RESOLUTION_AUTO);
@@ -376,11 +441,17 @@ async function initEngine() {
         combat = createCombatSystem(pc, app, stage, (x, z, text, kind) => {
             ui.spawnFloatingPopup(x, z, text, kind);
         });
+        playerVisionCone = createVisionConeVisualizer(pc, app, stage, { isPlayer: true });
+        enemyVisionCone = createVisionConeVisualizer(pc, app, stage, { isPlayer: false });
 
         regenerateWalls();
         player.resetForBattle(stage.halfW - stage.cellSize * 1.4, 0, -90, playerLoadout.weapon, playerLoadout.armor);
         enemy.resetForBattle(-stage.halfW + stage.cellSize * 1.4, 0, 90, 'gun', 'standard');
         applyQualitySettings();
+        playerVisionCone.setVisible(true);
+        playerVisionCone.update(player, activeWalls, false, false);
+        enemyVisionCone.setVisible(true);
+        enemyVisionCone.update(enemy, activeWalls, false, false);
 
         let elapsed = 0;
         let fpsAccum = 0;
@@ -420,10 +491,33 @@ async function initEngine() {
             player.update(safeDt, dirX, dirZ, guardHeld, activeWalls, highQualityMode);
 
             const aiCmd = enemyAI.update(safeDt, enemy, player, combat, activeWalls);
-            enemy.update(safeDt, aiCmd.dirX, aiCmd.dirZ, aiCmd.guardHeld, activeWalls, highQualityMode);
+            enemy.update(safeDt, aiCmd.dirX, aiCmd.dirZ, aiCmd.guardHeld, activeWalls, highQualityMode, aiCmd.lookDir);
+
+            resolveUnitSeparation(player, enemy, activeWalls);
+
+            // Mutual vision rule: both Player and Enemy have 90 deg -> 120 deg (5s hold) frontal vision
+            const maxRange = stage.cellSize * GAME_CONSTANTS.VISION_RANGE_FACTOR;
+            const enemyCamoHidden = enemy.state.camoActive && enemy.state.camoSuccess;
+            const playerSeesEnemy = !enemyCamoHidden && isTargetInVisionCone(
+                player, enemy, activeWalls, stage, player.state.visionFovDeg, maxRange
+            );
+            updateVisionFovState(player.state, playerSeesEnemy, safeDt);
+
+            enemy.setVisible(playerSeesEnemy);
+            playerVisionCone.setVisible(player.state.hp > 0);
+            playerVisionCone.update(player, activeWalls, playerSeesEnemy, player.state.visionHoldTimer > 0);
+
+            enemyVisionCone.setVisible(playerSeesEnemy && enemy.state.hp > 0);
+            if (playerSeesEnemy) {
+                enemyVisionCone.update(enemy, activeWalls, aiCmd.seesPlayer, aiCmd.hasLastKnown);
+            }
 
             combat.update(safeDt, player, enemy, activeWalls);
-            ui.updateBattleHUD(pc, safeDt, cameraEntity.camera, player, enemy, lastFpsText);
+            ui.updateBattleHUD(pc, safeDt, cameraEntity.camera, player, enemy, lastFpsText, {
+                playerSeesEnemy,
+                aiSeesPlayer: aiCmd.seesPlayer,
+                aiHasLkp: aiCmd.hasLastKnown
+            });
 
             if (player.state.hp <= 0 || enemy.state.hp <= 0) {
                 keysDown.clear();

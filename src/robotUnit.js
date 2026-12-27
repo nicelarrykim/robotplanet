@@ -123,6 +123,25 @@ export function createRobotUnit(pc, app, stage, options = {}) {
     waterRingEntity.enabled = false;
     root.addChild(waterRingEntity);
 
+    let proximityRingEntity = null;
+    if (!isEnemy) {
+        const proxR = radius * 2 * GAME_CONSTANTS.PROXIMITY_WIDTH_MULT;
+        const proxMat = makeMat(pc, new pc.Color(0.55, 0.94, 1.0), {
+            emissive: new pc.Color(0.22, 0.52, 0.65),
+            opacity: 0.22,
+            gloss: 0
+        });
+        const proxMesh = createFlatRingMesh(pc, device, proxR - s * 0.045, proxR, 48);
+        proximityRingEntity = new pc.Entity('ProximityDetectRing');
+        proximityRingEntity.setLocalPosition(0, 0.022, 0);
+        proximityRingEntity.addComponent('render', {
+            meshInstances: [new pc.MeshInstance(proxMesh, proxMat)],
+            castShadows: false,
+            receiveShadows: false
+        });
+        root.addChild(proximityRingEntity);
+    }
+
     const blobShadowMat = makeMat(pc, new pc.Color(0.18, 0.12, 0.06), {
         opacity: 0.34,
         gloss: 0
@@ -353,7 +372,10 @@ export function createRobotUnit(pc, app, stage, options = {}) {
         camoSuccess: false,
         camoTimer: 0,
         camoCooldown: 0,
-        hitFlashTimer: 0
+        hitFlashTimer: 0,
+        attackRevealTimer: 0,
+        visionFovDeg: GAME_CONSTANTS.VISION_FOV_BASE_DEG,
+        visionHoldTimer: 0
     };
 
     // Tracks recent diagonal key hold so releasing W+D unevenly stops facing diagonal
@@ -376,14 +398,15 @@ export function createRobotUnit(pc, app, stage, options = {}) {
             const mat = bodyMaterials[i];
             if (flashing) {
                 mat.diffuse.set(1.0, 1.0, 1.0);
-                mat.emissive.set(0.65, 0.25, 0.25);
+                mat.emissive.set(0.75, 0.30, 0.25);
             } else if (state.camoActive) {
-                // Blend into sand/water tones visually
-                mat.diffuse.set(0.82, 0.78, 0.56);
-                mat.emissive.set(0.05, 0.08, 0.04);
-                mat.opacity = state.camoSuccess ? 0.36 : 0.74;
-                mat.blendType = pc.BLEND_NORMAL;
-                mat.depthWrite = true;
+                // Blend into sand/water environment without changing blendType (prevents shader recompile stalls)
+                if (state.inWater) {
+                    mat.diffuse.set(0.18, 0.66, 0.78);
+                } else {
+                    mat.diffuse.set(0.88, 0.75, 0.48);
+                }
+                mat.emissive.set(0.04, 0.06, 0.04);
             } else {
                 const orig = originalColors[i];
                 mat.diffuse.set(orig.r, orig.g, orig.b);
@@ -396,13 +419,32 @@ export function createRobotUnit(pc, app, stage, options = {}) {
                 } else {
                     mat.emissive.set(0, 0, 0);
                 }
-                mat.opacity = 1.0;
-                mat.blendType = pc.BLEND_NONE;
-                mat.depthWrite = true;
             }
             mat.update();
         }
-        ringEntity.enabled = !(state.camoActive && state.camoSuccess && isEnemy);
+        ringEntity.enabled = isUnitVisible && !(state.camoActive && state.camoSuccess && isEnemy);
+    }
+
+    let isUnitVisible = true;
+    let highQualityFlag = false;
+
+    function setVisible(visible) {
+        isUnitVisible = Boolean(visible);
+        visualPivot.enabled = isUnitVisible;
+        ringEntity.enabled = isUnitVisible && !(state.camoActive && state.camoSuccess && isEnemy);
+        waterRingEntity.enabled = isUnitVisible && state.inWater;
+        shadowEntity.enabled = isUnitVisible && highQualityFlag;
+    }
+
+    function syncTransform() {
+        state.inWater = state.z > getShoreZ(state.x, stage);
+        state.currentSpeedStat = (state.inWater && state.armor !== 'underwater')
+            ? GAME_CONSTANTS.SPEED_WATER
+            : GAME_CONSTANTS.SPEED_LAND;
+        const yOffset = state.inWater ? -s * 0.10 : 0;
+        root.setLocalPosition(state.x, yOffset, state.z);
+        visualPivot.setLocalEulerAngles(0, state.facingDeg, 0);
+        waterRingEntity.enabled = isUnitVisible && state.inWater;
     }
 
     function resetForBattle(spawnX, spawnZ, facingDeg, weaponId, armorId) {
@@ -418,22 +460,21 @@ export function createRobotUnit(pc, app, stage, options = {}) {
         state.attackCooldown = 0;
         state.swingTimer = 0;
         state.guarding = false;
-        state.inWater = state.z > getShoreZ(state.x, stage);
-        state.currentSpeedStat = (state.inWater && state.armor !== 'underwater')
-            ? GAME_CONSTANTS.SPEED_WATER
-            : GAME_CONSTANTS.SPEED_LAND;
         state.camoActive = false;
         state.camoSuccess = false;
         state.camoTimer = 0;
         state.camoCooldown = 0;
         state.hitFlashTimer = 0;
+        state.attackRevealTimer = 0;
+        state.visionFovDeg = GAME_CONSTANTS.VISION_FOV_BASE_DEG;
+        state.visionHoldTimer = 0;
         lastDiag = { dx: 0, dz: 0, until: 0 };
 
+        isUnitVisible = true;
+        setVisible(true);
         syncVisualEquipment();
+        syncTransform();
         updateCamoAndHitMaterials();
-        root.setLocalPosition(state.x, state.inWater ? -s * 0.10 : 0, state.z);
-        visualPivot.setLocalEulerAngles(0, state.facingDeg, 0);
-        waterRingEntity.enabled = state.inWater;
     }
 
     function clampAndCollide(walls) {
@@ -493,10 +534,11 @@ export function createRobotUnit(pc, app, stage, options = {}) {
     }
 
     function setQuality(highQuality) {
-        shadowEntity.enabled = highQuality;
+        highQualityFlag = Boolean(highQuality);
+        shadowEntity.enabled = isUnitVisible && highQualityFlag;
         for (const part of shadowPartEntities) {
-            part.render.castShadows = highQuality;
-            part.render.receiveShadows = highQuality;
+            part.render.castShadows = highQualityFlag;
+            part.render.receiveShadows = highQualityFlag;
         }
         if (!highQuality) {
             bodyBobGroup.setLocalPosition(0, 0, 0);
@@ -512,15 +554,32 @@ export function createRobotUnit(pc, app, stage, options = {}) {
         updateCamoAndHitMaterials();
     }
 
+    function breakCamo() {
+        if (!state.camoActive) return;
+        state.camoActive = false;
+        state.camoSuccess = false;
+        state.camoTimer = 0;
+        updateCamoAndHitMaterials();
+    }
+
+    function faceToward(tx, tz) {
+        const dx = tx - state.x;
+        const dz = tz - state.z;
+        if (Math.hypot(dx, dz) < 1e-4) return;
+        state.facingDeg = (Math.atan2(dx, dz) * 180) / Math.PI;
+        visualPivot.setLocalEulerAngles(0, state.facingDeg, 0);
+    }
+
     function getForwardVector() {
         const rad = (state.facingDeg * Math.PI) / 180;
         return [Math.sin(rad), Math.cos(rad)];
     }
 
-    function update(dt, dirX, dirZ, guardHeld, walls, enableAnimations) {
+    function update(dt, dirX, dirZ, guardHeld, walls, enableAnimations, lookDir = null) {
         // Timers
         if (state.attackCooldown > 0) state.attackCooldown = Math.max(0, state.attackCooldown - dt);
         if (state.swingTimer > 0) state.swingTimer = Math.max(0, state.swingTimer - dt);
+        if (state.attackRevealTimer > 0) state.attackRevealTimer = Math.max(0, state.attackRevealTimer - dt);
         if (state.hitFlashTimer > 0) {
             state.hitFlashTimer = Math.max(0, state.hitFlashTimer - dt);
             if (state.hitFlashTimer === 0) updateCamoAndHitMaterials();
@@ -556,17 +615,30 @@ export function createRobotUnit(pc, app, stage, options = {}) {
             guardShieldEntity.enabled = state.guarding;
         }
 
-        // Water speed rule (10 on land, 8 in water unless Underwater Armor)
+        // Water speed rule (10 on land, 8 in water unless Underwater Armor) - halved base speed
+        const wasInWater = state.inWater;
         state.inWater = state.z > getShoreZ(state.x, stage);
+        if (state.camoActive && state.inWater !== wasInWater) {
+            updateCamoAndHitMaterials();
+        }
         state.currentSpeedStat = (state.inWater && state.armor !== 'underwater')
             ? GAME_CONSTANTS.SPEED_WATER
             : GAME_CONSTANTS.SPEED_LAND;
 
-        const worldSpeed = s * 0.62 * state.currentSpeedStat;
+        const worldSpeed = s * 0.31 * state.currentSpeedStat;
         const mag = Math.hypot(dirX, dirZ);
         const hasInput = mag > 0.01;
+        const hasLookOverride = lookDir && Math.hypot(lookDir[0], lookDir[1]) > 0.01;
 
-        if (hasInput) {
+        if (hasLookOverride) {
+            const targetDeg = (Math.atan2(lookDir[0], lookDir[1]) * 180) / Math.PI;
+            if (enableAnimations) {
+                const deltaDeg = shortestAngleDiff(state.facingDeg, targetDeg);
+                state.facingDeg += deltaDeg * Math.min(1, dt * 14);
+            } else {
+                state.facingDeg = targetDeg;
+            }
+        } else if (hasInput) {
             const targetDeg = resolveFacingDirection(dirX, dirZ);
             if (enableAnimations) {
                 const deltaDeg = shortestAngleDiff(state.facingDeg, targetDeg);
@@ -585,10 +657,8 @@ export function createRobotUnit(pc, app, stage, options = {}) {
             state.z += nz * worldSpeed * dt;
             clampAndCollide(walls);
 
-            state.inWater = state.z > getShoreZ(state.x, stage);
-
             if (enableAnimations) {
-                state.walkPhase += dt * 14;
+                state.walkPhase += dt * 10;
                 const swing = Math.sin(state.walkPhase);
                 const bob = Math.abs(Math.cos(state.walkPhase)) * s * 0.045;
 
@@ -616,18 +686,20 @@ export function createRobotUnit(pc, app, stage, options = {}) {
             rightArm.setLocalEulerAngles(0, 0, 0);
         }
 
-        const yOffset = state.inWater ? -s * 0.10 : 0;
-        root.setLocalPosition(state.x, yOffset, state.z);
-        visualPivot.setLocalEulerAngles(0, state.facingDeg, 0);
-        waterRingEntity.enabled = state.inWater;
+        syncTransform();
     }
 
     return {
         entity: root,
         state,
+        setVisible,
         syncVisualEquipment,
+        syncTransform,
+        clampAndCollide,
         resetForBattle,
         activateCamo,
+        breakCamo,
+        faceToward,
         triggerHitFlash,
         getForwardVector,
         setQuality,
