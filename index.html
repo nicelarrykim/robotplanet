@@ -132,7 +132,7 @@
             font-size: 10px;
             color: #d6ecfa;
         }
-        .dot-blue, .dot-red {
+        .dot-blue, .dot-red, .dot-heart {
             display: inline-block;
             width: 7px;
             height: 7px;
@@ -142,6 +142,7 @@
         }
         .dot-blue { background: #2699ff; border: 1px solid #fff; }
         .dot-red { background: #ff3b3b; border: 1px solid #fff; }
+        .dot-heart { background: #ff4fa3; border: 1px solid #fff; }
         .status-card.player { border-left: 4px solid #35dcff; }
         .status-card.enemy { border-left: 4px solid #ff5f52; }
         .status-head {
@@ -485,6 +486,8 @@
                 <div class="minimap-legend">
                     <span><i class="dot-blue"></i>나</span>
                     <span id="minimap-enemy-legend" class="hidden"><i class="dot-red"></i>적</span>
+                    <span id="minimap-heart-legend" class="hidden"><i class="dot-heart"></i>하트</span>
+                    <span id="heart-status" style="color:#ff9fd0;">다음 하트 60s</span>
                 </div>
             </div>
 

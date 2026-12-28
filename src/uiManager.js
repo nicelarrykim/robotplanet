@@ -20,6 +20,8 @@ export function createUIManager(stage, loadout, callbacks) {
 
     const enemyCard = document.getElementById('enemy-status-card');
     const enemyLegendEl = document.getElementById('minimap-enemy-legend');
+    const heartLegendEl = document.getElementById('minimap-heart-legend');
+    const heartStatusEl = document.getElementById('heart-status');
     const eHpText = document.getElementById('e-hp-text');
     const eHpFill = document.getElementById('e-hp-fill');
     const eMetaEl = document.getElementById('e-meta');
@@ -78,6 +80,7 @@ export function createUIManager(stage, loadout, callbacks) {
             'hit-player': '#ff6b6b',
             block: '#5ef2ff',
             camo: '#7cffb2',
+            heal: '#ff82b8',
             warn: '#ffae5c',
             info: '#ffffff'
         };
@@ -451,7 +454,7 @@ export function createUIManager(stage, loadout, callbacks) {
         debugCtx.restore();
     }
 
-    function updateBattleHUD(pc, dt, cameraComp, player, enemy, fpsText, aiDebug = null) {
+    function updateBattleHUD(pc, dt, cameraComp, player, enemy, fpsText, aiDebug = null, heartState = null) {
         const ps = player.state;
 
         pHpText.textContent = `${ps.hp} / ${ps.maxHp}`;
@@ -470,8 +473,24 @@ export function createUIManager(stage, loadout, callbacks) {
 
         if (fpsText) perfEl.textContent = fpsText;
 
-        // Render minimap: static terrain/walls + player blue dot (and enemy red dot when active)
+        // Render minimap: static terrain/walls + heart + player blue dot + enemy red dot
         minimapCtx.drawImage(minimapBase, 0, 0);
+        const hasHeart = Boolean(heartState && heartState.active);
+        heartLegendEl.classList.toggle('hidden', !hasHeart);
+        if (hasHeart) {
+            const hx = (heartState.x / stage.width + 0.5) * minimapW;
+            const hy = (heartState.z / stage.depth + 0.5) * minimapH;
+            minimapCtx.fillStyle = '#ff4fa3';
+            minimapCtx.strokeStyle = '#ffffff';
+            minimapCtx.lineWidth = 1.5;
+            minimapCtx.beginPath();
+            minimapCtx.arc(hx, hy, 4.0, 0, Math.PI * 2);
+            minimapCtx.fill();
+            minimapCtx.stroke();
+            heartStatusEl.textContent = `하트 ${Math.max(1, Math.ceil(heartState.lifeRemaining))}s`;
+        } else if (heartState) {
+            heartStatusEl.textContent = `다음 하트 ${Math.max(1, Math.ceil(heartState.nextSpawnIn))}s`;
+        }
         if (hasEnemy) drawMinimapDot(enemy, '#ff3b3b');
         drawMinimapDot(player, '#2699ff');
 

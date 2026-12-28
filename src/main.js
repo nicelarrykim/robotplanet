@@ -13,6 +13,7 @@ import { createCombatSystem } from './combatSystem.js';
 import { createCombatDirector } from './ai/combatDirector.js';
 import { createEnemyController } from './ai/enemyAI.js';
 import { buildWallNavGraph } from './ai/navGraph.js';
+import { createHeartSystem } from './heartPickup.js';
 import { createSoundFX } from './soundFX.js';
 import { createUIManager } from './uiManager.js';
 
@@ -49,6 +50,7 @@ let enemy = null;
 let enemyAI = null;
 let combatDirector = null;
 let combat = null;
+let hearts = null;
 let aimNearVec = null;
 let aimFarVec = null;
 const aimWorldPoint = { x: 0, z: 0 };
@@ -86,6 +88,7 @@ const ui = createUIManager(stage, playerLoadout, {
         keysDown.clear();
         mouseLeftDown = false;
         combat?.clearAll();
+        hearts?.reset();
         ui.clearPopups();
         appCanvas.classList.remove('battle-active');
         gameMode = 'menu';
@@ -181,6 +184,7 @@ function startBattle() {
     enemy.resetForBattle(enemySpawnX, 0, 90, 'gun', randArmor);
     combatDirector.reset();
     enemyAI.reset();
+    hearts.reset();
 
     appCanvas.classList.add('battle-active');
     gameMode = 'battle';
@@ -426,10 +430,27 @@ async function initEngine() {
             }
         );
 
+        hearts = createHeartSystem(pc, app, stage, {
+            onSpawn: (pos) => {
+                sfx.playHeartSpawn();
+                ui.spawnFloatingPopup(pos.x, pos.z, '에너지 하트 등장! (+10)', 'heal');
+            },
+            onPickup: (unit, gained, pos) => {
+                sfx.playHeartPickup(unit.state.isEnemy);
+                const who = unit.state.isEnemy ? '적' : '나';
+                const label = gained > 0 ? `${who} +${gained} 에너지!` : `${who} 하트 획득!`;
+                ui.spawnFloatingPopup(pos.x, pos.z, label, 'heal');
+            },
+            onExpire: (pos) => {
+                ui.spawnFloatingPopup(pos.x, pos.z, '하트 소멸', 'info');
+            }
+        });
+
         regenerateWalls();
         player.resetForBattle(stage.halfW - stage.cellSize * 2.0, 0, -90, playerLoadout.weapon, playerLoadout.armor);
         enemy.resetForBattle(-stage.halfW + stage.cellSize * 2.0, 0, 90, 'gun', 'standard');
         enemyAI.reset();
+        hearts.reset();
         applyQualitySettings();
 
         let elapsed = 0;
@@ -470,7 +491,10 @@ async function initEngine() {
                 combat.tryAttack(player, enemy, activeWalls);
             }
 
-            // Tactical 1:1 CombatDirector + KITER AI update (with corner-graph wall detour)
+            hearts.update(safeDt, player, enemy, activeWalls, highQualityMode);
+            const heartState = hearts.getState();
+
+            // Tactical 1:1 CombatDirector + KITER AI update (with corner-graph detour & heart pursuit)
             const controllers = [enemyAI];
             combatDirector.update(safeDt, player, controllers);
             enemyAI.update(
@@ -481,7 +505,8 @@ async function initEngine() {
                 activeWalls,
                 combat.getActiveBullets(),
                 highQualityMode,
-                wallNavGraph
+                wallNavGraph,
+                heartState
             );
 
             resolveUnitSeparation(player, enemy, activeWalls, stage);
@@ -494,7 +519,8 @@ async function initEngine() {
                 player,
                 enemy,
                 lastFpsText,
-                debugAIMode ? enemyAI.debug : null
+                debugAIMode ? enemyAI.debug : null,
+                heartState
             );
 
             if (player.state.hp <= 0 || enemy.state.hp <= 0) {

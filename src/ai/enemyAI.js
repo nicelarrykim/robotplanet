@@ -8,7 +8,8 @@ export const AI_STATES = {
     COMMIT: 'COMMIT',
     FLANK: 'FLANK',
     RELOAD_COVER: 'RELOAD_COVER',
-    RETREAT: 'RETREAT'
+    RETREAT: 'RETREAT',
+    SEEK_HEART: 'SEEK_HEART'
 };
 
 export const AI_PRESETS = {
@@ -26,7 +27,7 @@ export const AI_PRESETS = {
         dodgeChance: 0.45,
         dodgeCooldownSec: 0.55,
         preferCoverWhenBlocked: true,
-        speedMult: { POKE: 0.92, COMMIT: 1.12, FLANK: 1.05, RELOAD_COVER: 1.00, RETREAT: 1.04 }
+        speedMult: { POKE: 0.92, COMMIT: 1.12, FLANK: 1.05, RELOAD_COVER: 1.00, RETREAT: 1.04, SEEK_HEART: 1.10 }
     },
     KITER: {
         id: 'KITER',
@@ -42,7 +43,7 @@ export const AI_PRESETS = {
         dodgeChance: 0.65,
         dodgeCooldownSec: 0.48,
         preferCoverWhenBlocked: false,
-        speedMult: { POKE: 0.90, COMMIT: 1.05, FLANK: 1.00, RELOAD_COVER: 1.02, RETREAT: 1.00 }
+        speedMult: { POKE: 0.90, COMMIT: 1.05, FLANK: 1.00, RELOAD_COVER: 1.02, RETREAT: 1.00, SEEK_HEART: 1.06 }
     },
     ARTILLERY: {
         id: 'ARTILLERY',
@@ -58,7 +59,7 @@ export const AI_PRESETS = {
         dodgeChance: 0.60,
         dodgeCooldownSec: 0.50,
         preferCoverWhenBlocked: true,
-        speedMult: { POKE: 0.88, COMMIT: 0.96, FLANK: 0.96, RELOAD_COVER: 1.02, RETREAT: 1.05 }
+        speedMult: { POKE: 0.88, COMMIT: 0.96, FLANK: 0.96, RELOAD_COVER: 1.02, RETREAT: 1.05, SEEK_HEART: 1.02 }
     }
 };
 
@@ -316,7 +317,24 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         return sum;
     }
 
-    function updateFSM(dt, playerState, losClear) {
+    function shouldSeekHeart(playerState, heartState) {
+        if (!heartState || !heartState.active) return false;
+        const st = unit.state;
+        const distAi = Math.hypot(heartState.x - st.x, heartState.z - st.z);
+        const distPlayer = Math.hypot(heartState.x - playerState.x, heartState.z - playerState.z);
+
+        // If already at max HP and player is closer to the heart, let combat stay priority
+        if (st.hp >= st.maxHp && distAi > distPlayer + s * 1.5) {
+            return false;
+        }
+        // Avoid suicidal rush when critically hurt and player is camping right on the heart
+        if (st.hp / st.maxHp <= 0.35 && distPlayer < s * 2.5 && distAi > distPlayer + s * 3.0) {
+            return false;
+        }
+        return true;
+    }
+
+    function updateFSM(dt, playerState, losClear, heartState) {
         const st = unit.state;
         const dist = Math.hypot(playerState.x - st.x, playerState.z - st.z);
         const hpRatio = st.hp / st.maxHp;
@@ -329,10 +347,14 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
 
         let nextState = AI_STATES.POKE;
 
-        if (hpRatio <= preset.retreatHpRatio || pressure >= preset.painThreshold || controller.retreatHoldTimer > 0) {
+        if (pressure >= preset.painThreshold || controller.retreatHoldTimer > 0) {
             if (prevState !== AI_STATES.RETREAT && pressure >= preset.painThreshold) {
                 controller.retreatHoldTimer = 0.85;
             }
+            nextState = AI_STATES.RETREAT;
+        } else if (shouldSeekHeart(playerState, heartState)) {
+            nextState = AI_STATES.SEEK_HEART;
+        } else if (hpRatio <= preset.retreatHpRatio) {
             nextState = AI_STATES.RETREAT;
         } else if (st.weapon === 'gun' && (st.ammo <= 0 || st.reloadTimer > 0)) {
             nextState = AI_STATES.RELOAD_COVER;
@@ -350,7 +372,7 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         controller.state = nextState;
     }
 
-    function computeMoveVector(dt, delayedPlayer, allies, activeBullets, walls, navGraph) {
+    function computeMoveVector(dt, delayedPlayer, allies, activeBullets, walls, navGraph, heartState) {
         const st = unit.state;
         const [toPx, toPz, dist] = norm2D(delayedPlayer.x - st.x, delayedPlayer.z - st.z);
         const perpX = -toPz * controller.strafeSign;
@@ -365,8 +387,16 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         let desiredX = 0;
         let desiredZ = 0;
         let navGoal = null;
+        let heartDist = Infinity;
 
-        if (controller.state === AI_STATES.RETREAT || controller.state === AI_STATES.RELOAD_COVER) {
+        if (controller.state === AI_STATES.SEEK_HEART && heartState && heartState.active) {
+            controller.anchor = { x: heartState.x, z: heartState.z };
+            navGoal = controller.anchor;
+            const [hx, hz, hd] = norm2D(heartState.x - st.x, heartState.z - st.z);
+            heartDist = hd;
+            desiredX = hx;
+            desiredZ = hz;
+        } else if (controller.state === AI_STATES.RETREAT || controller.state === AI_STATES.RELOAD_COVER) {
             const needNewAnchor =
                 !controller.anchor ||
                 Math.hypot(controller.anchor.x - st.x, controller.anchor.z - st.z) < s * 0.65;
@@ -433,6 +463,16 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
             }
         }
         controller.debug.waypoints = detourWaypoints;
+
+        // While seeking the heart, weave laterally and keep spacing from the player instead of running face-first
+        if (controller.state === AI_STATES.SEEK_HEART && heartDist > s * 1.6 && dist < preset.maxDistFactor * s * 0.95) {
+            const latSign = (perpX * desiredX + perpZ * desiredZ) >= 0 ? 1 : -1;
+            const evadeLatX = perpX * latSign * 0.55;
+            const evadeLatZ = perpZ * latSign * 0.55;
+            const tooClose = dist < preset.minDistFactor * s ? 0.48 : 0.15;
+            desiredX += evadeLatX - toPx * tooClose;
+            desiredZ += evadeLatZ - toPz * tooClose;
+        }
 
         // Mild shore avoidance unless wearing Underwater Armor or actively retreating
         if (st.armor !== 'underwater' && controller.state !== AI_STATES.RETREAT) {
@@ -526,7 +566,7 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         return controller.debug.aimPoint;
     }
 
-    function update(dt, player, allies, combat, walls, activeBullets, enableAnimations, navGraph = null) {
+    function update(dt, player, allies, combat, walls, activeBullets, enableAnimations, navGraph = null, heartState = null) {
         const st = unit.state;
         if (st.hp <= 0) return;
         controller.simTime += dt;
@@ -534,9 +574,16 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         updatePainAndStuck(dt);
         const delayedPlayer = sampleDelayedPlayer(player.state);
         const losClear = hasLineOfSight(st.x, st.z, player.state.x, player.state.z, walls, stage);
-        updateFSM(dt, player.state, losClear);
+        updateFSM(dt, player.state, losClear, heartState);
 
         if (
+            (controller.state === AI_STATES.RELOAD_COVER || controller.state === AI_STATES.SEEK_HEART) &&
+            st.weapon === 'gun' &&
+            st.reloadTimer <= 0 &&
+            st.ammo <= 0
+        ) {
+            combat.tryReload(unit);
+        } else if (
             controller.state === AI_STATES.RELOAD_COVER &&
             st.weapon === 'gun' &&
             st.reloadTimer <= 0 &&
@@ -551,7 +598,8 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
             allies,
             activeBullets,
             walls,
-            navGraph
+            navGraph,
+            heartState
         );
         const aimPoint = computeAimPoint(delayedPlayer);
 
@@ -560,7 +608,8 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         if (
             (controller.state === AI_STATES.COMMIT ||
                 controller.state === AI_STATES.POKE ||
-                controller.state === AI_STATES.FLANK) &&
+                controller.state === AI_STATES.FLANK ||
+                controller.state === AI_STATES.SEEK_HEART) &&
             st.attackCooldown <= 0 &&
             st.reloadTimer <= 0 &&
             losClear

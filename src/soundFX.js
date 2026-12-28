@@ -144,11 +144,68 @@ export function createSoundFX() {
         osc.stop(now + 0.13);
     }
 
+    /**
+     * Soft chime when an energy heart appears on the stage.
+     */
+    function playHeartSpawn() {
+        const audio = ensureContext();
+        if (!audio) return;
+
+        const now = audio.currentTime;
+        const notes = [
+            { start: 0, freq: 660, dur: 0.08 },
+            { start: 0.08, freq: 880, dur: 0.12 }
+        ];
+        for (const n of notes) {
+            const osc = audio.createOscillator();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(n.freq, now + n.start);
+
+            const gain = audio.createGain();
+            gain.gain.setValueAtTime(0.08, now + n.start);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + n.start + n.dur);
+
+            osc.connect(gain);
+            gain.connect(audio.destination);
+            osc.start(now + n.start);
+            osc.stop(now + n.start + n.dur + 0.01);
+        }
+    }
+
+    /**
+     * Ascending heal arpeggio when a unit picks up an energy heart.
+     */
+    function playHeartPickup(isEnemy = false) {
+        const audio = ensureContext();
+        if (!audio) return;
+
+        const now = audio.currentTime;
+        const freqs = isEnemy ? [440, 554] : [523, 659, 880];
+        const vol = isEnemy ? 0.06 : 0.11;
+        for (let i = 0; i < freqs.length; i++) {
+            const start = i * 0.055;
+            const osc = audio.createOscillator();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(freqs[i], now + start);
+
+            const gain = audio.createGain();
+            gain.gain.setValueAtTime(vol, now + start);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + start + 0.12);
+
+            osc.connect(gain);
+            gain.connect(audio.destination);
+            osc.start(now + start);
+            osc.stop(now + start + 0.13);
+        }
+    }
+
     return {
         unlock: ensureContext,
         playGunshot,
         playReloadNeeded,
         playEmptyClick,
-        playReloadStart
+        playReloadStart,
+        playHeartSpawn,
+        playHeartPickup
     };
 }
