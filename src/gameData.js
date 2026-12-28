@@ -4,14 +4,7 @@ export const GAME_CONSTANTS = {
     SPEED_WATER: 8,
     CAMO_DURATION: 10.0,
     CAMO_COOLDOWN: 30.0,
-    CAMO_SUCCESS_CHANCE: 0.5,
-    VISION_FOV_BASE_DEG: 90,
-    VISION_FOV_ALERT_DEG: 120,
-    VISION_ALERT_HOLD_SEC: 5.0,
-    VISION_RANGE_FACTOR: 18,
-    PROXIMITY_WIDTH_MULT: 5,
-    ATTACK_REVEAL_SEC: 2.5,
-    PLAYER_AIM_ASSIST_DEG: 20
+    CAMO_SUCCESS_CHANCE: 0.5
 };
 
 export const WEAPONS = {
@@ -23,7 +16,8 @@ export const WEAPONS = {
         rangeFactor: 1.55,
         cooldown: 0.34,
         arcDeg: 95,
-        desc: '기본 근거리 맨손 공격 (데미지 3)'
+        disabled: true,
+        desc: '현재 비활성화됨 (현재 버전에서는 총만 사용 가능)'
     },
     gun: {
         id: 'gun',
@@ -35,7 +29,8 @@ export const WEAPONS = {
         cooldown: 0.16,
         bulletSpeedFactor: 14.5,
         bulletRangeFactor: 16.0,
-        desc: '원거리 사격 · 데미지 7 · 장탄 18발 · J 발사 / N 재장전(1초)'
+        disabled: false,
+        desc: '원거리 사격 · 데미지 7 · 장탄 18발 · 좌클릭 발사(유지 시 연사) / 우클릭 재장전(1초)'
     },
     sword: {
         id: 'sword',
@@ -46,7 +41,8 @@ export const WEAPONS = {
         cooldown: 0.40,
         arcDeg: 115,
         canGuard: true,
-        desc: '근거리 베기 · 데미지 10 · J 공격 / N 정면 총알 방어(이동불가, WASD 회전)'
+        disabled: true,
+        desc: '현재 비활성화됨 (추후 재활성화 예정)'
     },
     bomb: {
         id: 'bomb',
@@ -56,7 +52,8 @@ export const WEAPONS = {
         throwDistFactor: 6.2,
         flightTime: 0.52,
         explosionRadiusFactor: 2.6,
-        desc: '1회용 투척 무기 · 데미지 75 · 투척 후 주먹(데미지 3)으로 싸움'
+        disabled: true,
+        desc: '현재 비활성화됨 (추후 재활성화 예정)'
     }
 };
 

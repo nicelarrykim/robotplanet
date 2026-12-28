@@ -1,5 +1,5 @@
 import { createStageConfig } from './stageConfig.js';
-import { GAME_CONSTANTS, RANDOM_ENEMY_WEAPONS, RANDOM_ENEMY_ARMORS } from './gameData.js';
+import { RANDOM_ENEMY_ARMORS } from './gameData.js';
 import {
     createBeachGroundTexture,
     createSandstoneWallTexture,
@@ -8,21 +8,23 @@ import {
 import { createWaterWaveMaterial } from './waterShader.js';
 import { generateWallLayouts, buildWallEntities } from './wallGenerator.js';
 import { fitCameraToStage } from './cameraFit.js';
-import { createRobotUnit, resolveCircleAABB } from './robotUnit.js';
-import { createCombatSystem, isTargetInVisionCone, updateVisionFovState } from './combatSystem.js';
-import { createEnemyAI } from './enemyAI.js';
+import { createRobotUnit, resolveUnitSeparation } from './robotUnit.js';
+import { createCombatSystem } from './combatSystem.js';
+import { createCombatDirector } from './ai/combatDirector.js';
+import { createEnemyController } from './ai/enemyAI.js';
+import { buildWallNavGraph } from './ai/navGraph.js';
 import { createUIManager } from './uiManager.js';
-import { createVisionConeVisualizer } from './visionCone.js';
 
 const stage = createStageConfig(window.innerWidth / Math.max(1, window.innerHeight));
 
-// Default player loadout without visiting factory: Fist + No Armor
+// Only gun is valid right now; sword & bomb are disabled
 const playerLoadout = {
-    weapon: 'fist',
+    weapon: 'gun',
     armor: 'none'
 };
 
 let highQualityMode = false;
+let debugAIMode = false;
 let gameMode = 'menu'; // 'menu' | 'factory' | 'battle' | 'result'
 let pendingStart = false;
 let engineReady = false;
@@ -39,15 +41,24 @@ let wallMaterials = null;
 let wallContainer = null;
 let activeWallMeshes = [];
 let activeWalls = [];
+let wallNavGraph = null;
 let wallShadowEntities = [];
 let player = null;
 let enemy = null;
 let enemyAI = null;
+let combatDirector = null;
 let combat = null;
-let playerVisionCone = null;
-let enemyVisionCone = null;
+let aimNearVec = null;
+let aimFarVec = null;
+const aimWorldPoint = { x: 0, z: 0 };
 
 const keysDown = new Set();
+const mouseScreen = {
+    x: window.innerWidth * 0.5,
+    y: window.innerHeight * 0.5
+};
+let mouseLeftDown = false;
+const appCanvas = document.getElementById('application-canvas');
 
 const ui = createUIManager(stage, playerLoadout, {
     onStartGame: () => {
@@ -65,88 +76,22 @@ const ui = createUIManager(stage, playerLoadout, {
         highQualityMode = !highQualityMode;
         if (engineReady) applyQualitySettings();
     },
+    onToggleDebug: () => {
+        debugAIMode = !debugAIMode;
+        ui.setDebugLabel(debugAIMode);
+    },
     onBackToMenu: () => {
         keysDown.clear();
+        mouseLeftDown = false;
         combat?.clearAll();
         ui.clearPopups();
-        enemy?.setVisible(true);
-        enemyVisionCone?.setVisible(true);
-        playerVisionCone?.setVisible(true);
+        appCanvas.classList.remove('battle-active');
         gameMode = 'menu';
         ui.setScreen('menu');
     }
 });
 
 ui.setScreen('menu');
-
-function resolveUnitSeparation(unitA, unitB, walls) {
-    if (!unitA || !unitB || unitA.state.hp <= 0 || unitB.state.hp <= 0) return;
-    const a = unitA.state;
-    const b = unitB.state;
-    const minDist = a.radius + b.radius + stage.cellSize * 0.04;
-
-    for (let pass = 0; pass < 3; pass++) {
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const dist = Math.hypot(dx, dz);
-
-        if (dist < minDist) {
-            const nx = dist > 1e-6 ? dx / dist : 1;
-            const nz = dist > 1e-6 ? dz / dist : 0;
-            const overlap = minDist - dist;
-            const wA = a.guarding && !b.guarding ? 0.25 : (!a.guarding && b.guarding ? 0.75 : 0.5);
-            const wB = 1 - wA;
-            a.x -= nx * overlap * wA;
-            a.z -= nz * overlap * wA;
-            b.x += nx * overlap * wB;
-            b.z += nz * overlap * wB;
-
-            unitA.clampAndCollide(walls);
-            unitB.clampAndCollide(walls);
-        } else {
-            break;
-        }
-    }
-
-    unitA.syncTransform();
-    unitB.syncTransform();
-}
-
-function nudgeOutOfWalls(unit, fallbackX, fallbackZ) {
-    const cellHalf = stage.cellSize * 0.485;
-    for (let pass = 0; pass < 2; pass++) {
-        for (const wall of activeWalls) {
-            for (const c of wall.cells) {
-                const [nx, nz] = resolveCircleAABB(
-                    unit.state.x,
-                    unit.state.z,
-                    unit.state.radius,
-                    c.x - cellHalf,
-                    c.x + cellHalf,
-                    c.z - cellHalf,
-                    c.z + cellHalf
-                );
-                unit.state.x = nx;
-                unit.state.z = nz;
-            }
-        }
-    }
-    for (const wall of activeWalls) {
-        for (const c of wall.cells) {
-            const [, , hit] = resolveCircleAABB(
-                unit.state.x, unit.state.z, unit.state.radius * 0.75,
-                c.x - cellHalf, c.x + cellHalf, c.z - cellHalf, c.z + cellHalf
-            );
-            if (hit) {
-                unit.state.x = fallbackX;
-                unit.state.z = fallbackZ;
-                unit.syncTransform();
-                return;
-            }
-        }
-    }
-    unit.syncTransform();
-}
 
 function regenerateWalls() {
     while (wallContainer.children.length > 0) {
@@ -165,9 +110,9 @@ function regenerateWalls() {
     activeWallMeshes = built.createdMeshes;
     wallShadowEntities = built.shadowEntities;
 
-    nudgeOutOfWalls(player, stage.halfW - stage.cellSize * 1.4, 0);
-    nudgeOutOfWalls(enemy, -stage.halfW + stage.cellSize * 1.4, 0);
-    resolveUnitSeparation(player, enemy, activeWalls);
+    const clearance = (enemy?.state.radius || stage.cellSize * 0.6) * 0.85;
+    wallNavGraph = buildWallNavGraph(activeWalls, stage, clearance);
+
     ui.updateMinimapWalls(activeWalls);
 }
 
@@ -198,32 +143,44 @@ function applyQualitySettings() {
     app.resizeCanvas();
 }
 
+function updateMouseAimWorld() {
+    if (!engineReady || !cameraEntity?.camera) return null;
+    const cam = cameraEntity.camera;
+    if (!aimNearVec) aimNearVec = new pc.Vec3();
+    if (!aimFarVec) aimFarVec = new pc.Vec3();
+
+    cam.screenToWorld(mouseScreen.x, mouseScreen.y, cam.nearClip, aimNearVec);
+    cam.screenToWorld(mouseScreen.x, mouseScreen.y, cam.farClip, aimFarVec);
+
+    const dy = aimFarVec.y - aimNearVec.y;
+    if (Math.abs(dy) < 1e-5) return null;
+    const t = -aimNearVec.y / dy;
+    if (t <= 0) return null;
+
+    aimWorldPoint.x = aimNearVec.x + (aimFarVec.x - aimNearVec.x) * t;
+    aimWorldPoint.z = aimNearVec.z + (aimFarVec.z - aimNearVec.z) * t;
+    return aimWorldPoint;
+}
+
 function startBattle() {
     keysDown.clear();
+    mouseLeftDown = false;
     combat.clearAll();
     ui.clearPopups();
     regenerateWalls();
 
     // Player spawns at stage right edge, facing left (-90 deg)
-    const playerSpawnX = stage.halfW - stage.cellSize * 1.4;
+    const playerSpawnX = stage.halfW - stage.cellSize * 2.0;
     player.resetForBattle(playerSpawnX, 0, -90, playerLoadout.weapon, playerLoadout.armor);
 
-    // Enemy spawns at stage left edge, facing right (+90 deg) with random weapon & armor
-    const enemySpawnX = -stage.halfW + stage.cellSize * 1.4;
-    const randWeapon = RANDOM_ENEMY_WEAPONS[Math.floor(Math.random() * RANDOM_ENEMY_WEAPONS.length)];
+    // 1:1 Enemy spawns at stage left edge with gun + random armor (KITER AI)
+    const enemySpawnX = -stage.halfW + stage.cellSize * 2.0;
     const randArmor = RANDOM_ENEMY_ARMORS[Math.floor(Math.random() * RANDOM_ENEMY_ARMORS.length)];
-    enemy.resetForBattle(enemySpawnX, 0, 90, randWeapon, randArmor);
+    enemy.resetForBattle(enemySpawnX, 0, 90, 'gun', randArmor);
+    combatDirector.reset();
     enemyAI.reset();
 
-    const maxRange = stage.cellSize * GAME_CONSTANTS.VISION_RANGE_FACTOR;
-    const startPlayerSeesEnemy = isTargetInVisionCone(player, enemy, activeWalls, stage, player.state.visionFovDeg, maxRange);
-    updateVisionFovState(player.state, startPlayerSeesEnemy, 0);
-    enemy.setVisible(startPlayerSeesEnemy);
-    playerVisionCone?.setVisible(true);
-    playerVisionCone?.update(player, activeWalls, startPlayerSeesEnemy, false);
-    enemyVisionCone?.setVisible(startPlayerSeesEnemy);
-    enemyVisionCone?.update(enemy, activeWalls, false, false);
-
+    appCanvas.classList.add('battle-active');
     gameMode = 'battle';
     ui.setScreen('battle');
 }
@@ -437,21 +394,17 @@ async function initEngine() {
 
         player = createRobotUnit(pc, app, stage, { isEnemy: false });
         enemy = createRobotUnit(pc, app, stage, { isEnemy: true });
-        enemyAI = createEnemyAI(stage);
+        combatDirector = createCombatDirector();
+        enemyAI = createEnemyController(enemy, 'KITER', stage);
         combat = createCombatSystem(pc, app, stage, (x, z, text, kind) => {
             ui.spawnFloatingPopup(x, z, text, kind);
         });
-        playerVisionCone = createVisionConeVisualizer(pc, app, stage, { isPlayer: true });
-        enemyVisionCone = createVisionConeVisualizer(pc, app, stage, { isPlayer: false });
 
         regenerateWalls();
-        player.resetForBattle(stage.halfW - stage.cellSize * 1.4, 0, -90, playerLoadout.weapon, playerLoadout.armor);
-        enemy.resetForBattle(-stage.halfW + stage.cellSize * 1.4, 0, 90, 'gun', 'standard');
+        player.resetForBattle(stage.halfW - stage.cellSize * 2.0, 0, -90, playerLoadout.weapon, playerLoadout.armor);
+        enemy.resetForBattle(-stage.halfW + stage.cellSize * 2.0, 0, 90, 'gun', 'standard');
+        enemyAI.reset();
         applyQualitySettings();
-        playerVisionCone.setVisible(true);
-        playerVisionCone.update(player, activeWalls, false, false);
-        enemyVisionCone.setVisible(true);
-        enemyVisionCone.update(enemy, activeWalls, false, false);
 
         let elapsed = 0;
         let fpsAccum = 0;
@@ -482,45 +435,46 @@ async function initEngine() {
 
             const dirX = (keysDown.has('KeyD') ? 1 : 0) - (keysDown.has('KeyA') ? 1 : 0);
             const dirZ = (keysDown.has('KeyS') ? 1 : 0) - (keysDown.has('KeyW') ? 1 : 0);
-            const guardHeld = keysDown.has('KeyN') && player.state.weapon === 'sword';
+            const aimWorld = updateMouseAimWorld();
 
-            if (keysDown.has('KeyJ') && player.state.attackCooldown <= 0 && player.state.reloadTimer <= 0) {
+            player.update(safeDt, dirX, dirZ, aimWorld, activeWalls, false, highQualityMode);
+
+            // Hold left mouse button for continuous firing
+            if (mouseLeftDown && player.state.attackCooldown <= 0 && player.state.reloadTimer <= 0) {
                 combat.tryAttack(player, enemy, activeWalls);
             }
 
-            player.update(safeDt, dirX, dirZ, guardHeld, activeWalls, highQualityMode);
-
-            const aiCmd = enemyAI.update(safeDt, enemy, player, combat, activeWalls);
-            enemy.update(safeDt, aiCmd.dirX, aiCmd.dirZ, aiCmd.guardHeld, activeWalls, highQualityMode, aiCmd.lookDir);
-
-            resolveUnitSeparation(player, enemy, activeWalls);
-
-            // Mutual vision rule: both Player and Enemy have 90 deg -> 120 deg (5s hold) frontal vision
-            const maxRange = stage.cellSize * GAME_CONSTANTS.VISION_RANGE_FACTOR;
-            const enemyCamoHidden = enemy.state.camoActive && enemy.state.camoSuccess;
-            const playerSeesEnemy = !enemyCamoHidden && isTargetInVisionCone(
-                player, enemy, activeWalls, stage, player.state.visionFovDeg, maxRange
+            // Tactical 1:1 CombatDirector + KITER AI update (with corner-graph wall detour)
+            const controllers = [enemyAI];
+            combatDirector.update(safeDt, player, controllers);
+            enemyAI.update(
+                safeDt,
+                player,
+                controllers,
+                combat,
+                activeWalls,
+                combat.getActiveBullets(),
+                highQualityMode,
+                wallNavGraph
             );
-            updateVisionFovState(player.state, playerSeesEnemy, safeDt);
 
-            enemy.setVisible(playerSeesEnemy);
-            playerVisionCone.setVisible(player.state.hp > 0);
-            playerVisionCone.update(player, activeWalls, playerSeesEnemy, player.state.visionHoldTimer > 0);
-
-            enemyVisionCone.setVisible(playerSeesEnemy && enemy.state.hp > 0);
-            if (playerSeesEnemy) {
-                enemyVisionCone.update(enemy, activeWalls, aiCmd.seesPlayer, aiCmd.hasLastKnown);
-            }
+            resolveUnitSeparation(player, enemy, activeWalls, stage);
 
             combat.update(safeDt, player, enemy, activeWalls);
-            ui.updateBattleHUD(pc, safeDt, cameraEntity.camera, player, enemy, lastFpsText, {
-                playerSeesEnemy,
-                aiSeesPlayer: aiCmd.seesPlayer,
-                aiHasLkp: aiCmd.hasLastKnown
-            });
+            ui.updateBattleHUD(
+                pc,
+                safeDt,
+                cameraEntity.camera,
+                player,
+                enemy,
+                lastFpsText,
+                debugAIMode ? enemyAI.debug : null
+            );
 
             if (player.state.hp <= 0 || enemy.state.hp <= 0) {
                 keysDown.clear();
+                mouseLeftDown = false;
+                appCanvas.classList.remove('battle-active');
                 gameMode = 'result';
                 ui.showResult(enemy.state.hp <= 0, player.state, enemy.state);
             }
@@ -540,32 +494,73 @@ async function initEngine() {
     }
 }
 
+window.addEventListener('mousemove', (e) => {
+    mouseScreen.x = e.clientX;
+    mouseScreen.y = e.clientY;
+});
+
+window.addEventListener('mousedown', (e) => {
+    if (!engineReady || gameMode !== 'battle') return;
+    if (e.target && e.target.closest && e.target.closest('button, .modal-backdrop, .panel, .minimap-box, .status-card, .hud-controls')) {
+        return;
+    }
+
+    mouseScreen.x = e.clientX;
+    mouseScreen.y = e.clientY;
+
+    const aimWorld = updateMouseAimWorld();
+    if (aimWorld) {
+        const dx = aimWorld.x - player.state.x;
+        const dz = aimWorld.z - player.state.z;
+        if (dx * dx + dz * dz > 1e-6) {
+            player.state.facingDeg = (Math.atan2(dx, dz) * 180) / Math.PI;
+            player.syncTransform();
+        }
+    }
+
+    if (e.button === 0) {
+        mouseLeftDown = true;
+        combat.tryAttack(player, enemy, activeWalls);
+    } else if (e.button === 2) {
+        combat.tryReload(player);
+    }
+});
+
+window.addEventListener('mouseup', (e) => {
+    if (e.button === 0) {
+        mouseLeftDown = false;
+    }
+});
+
+window.addEventListener('contextmenu', (e) => {
+    if (gameMode === 'battle') {
+        e.preventDefault();
+    }
+});
+
 window.addEventListener('keydown', (e) => {
     if (!engineReady || gameMode !== 'battle') return;
 
+    if (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD') {
+        keysDown.add(e.code);
+        return;
+    }
     if (e.code === 'KeyR') {
         regenerateWalls();
         return;
     }
-    if (e.code === 'KeyJ') {
-        keysDown.add(e.code);
-        combat.tryAttack(player, enemy, activeWalls);
-        return;
-    }
-    if (e.code === 'KeyN') {
-        keysDown.add(e.code);
-        if (player.state.weapon === 'gun') {
-            combat.tryReload(player);
-        }
+    if (e.code === 'KeyV') {
+        debugAIMode = !debugAIMode;
+        ui.setDebugLabel(debugAIMode);
         return;
     }
     if (e.code === 'KeyM') {
         if (player.state.armor === 'camo') {
             const res = player.activateCamo();
             if (res === true) {
-                ui.spawnFloatingPopup(player.state.x, player.state.z, '위장 성공! (적 미감지 10초)', 'camo');
+                ui.spawnFloatingPopup(player.state.x, player.state.z, '위장 발동 (10초)', 'camo');
             } else if (res === false) {
-                ui.spawnFloatingPopup(player.state.x, player.state.z, '위장 실패! (적이 감지함)', 'warn');
+                ui.spawnFloatingPopup(player.state.x, player.state.z, '위장 실패', 'warn');
             } else if (player.state.camoCooldown > 0) {
                 ui.spawnFloatingPopup(
                     player.state.x,
@@ -575,10 +570,6 @@ window.addEventListener('keydown', (e) => {
                 );
             }
         }
-        return;
-    }
-    if (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD') {
-        keysDown.add(e.code);
     }
 });
 
@@ -588,6 +579,7 @@ window.addEventListener('keyup', (e) => {
 
 window.addEventListener('blur', () => {
     keysDown.clear();
+    mouseLeftDown = false;
 });
 
 window.addEventListener('resize', () => {

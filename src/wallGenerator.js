@@ -45,41 +45,42 @@ function keyOf(gx, gz) {
  * the designated side's dry sand zone, clear of the center path, clear of
  * the ocean shoreline, and separated by at least 1 grid cell from other walls.
  */
-function canPlaceWall(placedCells, occupiedWithMargin, side, stage, gridCols, gridRows, originX, originZ) {
-    const cellSize = stage.cellSize;
-    const minPlayX = -stage.halfW + cellSize * 0.65;
-    const maxPlayX = stage.halfW - cellSize * 0.65;
-    const minPlayZ = -stage.halfD + cellSize * 0.65;
+function canPlaceWall(placedCells, occupied, side, stage, gridCols, gridRows, originX, originZ) {
+    const s = stage.cellSize;
+    const step = stage.wallCellSize || s;
+    const minPlayX = -stage.halfW + s * 0.55;
+    const maxPlayX = stage.halfW - s * 0.55;
+    const minPlayZ = -stage.halfD + s * 0.55;
+    const spawnLeftX = -stage.halfW + s * 1.8;
+    const spawnRightX = stage.halfW - s * 1.8;
+    const spawnClearR = s * 1.9;
 
     for (const [lx, lz] of placedCells) {
         const gx = originX + lx;
         const gz = originZ + lz;
-        if (gx < 0 || gx >= gridCols || gz < 0 || gz >= gridRows) {
+        if (gx < 1 || gx >= gridCols - 1 || gz < 1 || gz >= gridRows - 1) {
             return false;
         }
-        if (occupiedWithMargin.has(keyOf(gx, gz))) {
+        if (occupied[gz * gridCols + gx]) {
             return false;
         }
 
-        const cx = -stage.halfW + (gx + 0.5) * cellSize;
-        const cz = -stage.halfD + (gz + 0.5) * cellSize;
+        const cx = -stage.halfW + (gx + 0.5) * step;
+        const cz = -stage.halfD + (gz + 0.5) * step;
 
         // Keep strictly inside outer stage margins
-        if (cx - cellSize * 0.5 < minPlayX || cx + cellSize * 0.5 > maxPlayX || cz - cellSize * 0.5 < minPlayZ) {
+        if (cx - step * 0.5 < minPlayX || cx + step * 0.5 > maxPlayX || cz - step * 0.5 < minPlayZ) {
             return false;
         }
 
         // Keep strictly above the natural curved shoreline (dry sand only)
         const shoreZ = getShoreZ(cx, stage);
-        if (cz + cellSize * 0.5 > shoreZ - cellSize * 0.85) {
+        if (cz + step * 0.5 > shoreZ - s * 0.85) {
             return false;
         }
 
-        // Keep left & right spawn points clear (player spawns right edge, enemy left edge)
-        const spawnLeftX = -stage.halfW + cellSize * 1.4;
-        const spawnRightX = stage.halfW - cellSize * 1.4;
-        const spawnClearR = cellSize * 2.2;
-        if (Math.hypot(cx - spawnLeftX, cz) < spawnClearR || Math.hypot(cx - spawnRightX, cz) < spawnClearR) {
+        // Keep player (right) and enemy (left) spawn zones clear
+        if (Math.hypot(cx - spawnRightX, cz) < spawnClearR || Math.hypot(cx - spawnLeftX, cz) < spawnClearR) {
             return false;
         }
 
@@ -87,12 +88,12 @@ function canPlaceWall(placedCells, occupiedWithMargin, side, stage, gridCols, gr
         const vNorm = cz / stage.depth + 0.5;
         const pathCenterX = (getPathCenterU(vNorm) - 0.5) * stage.width;
         const pathHalfWorld = getPathHalfWidthU(vNorm) * stage.width;
-        const clearance = pathHalfWorld + cellSize * 0.72;
+        const clearance = pathHalfWorld + s * 0.72;
 
-        if (side === 'left' && cx + cellSize * 0.5 > pathCenterX - clearance) {
+        if (side === 'left' && cx + step * 0.5 > pathCenterX - clearance) {
             return false;
         }
-        if (side === 'right' && cx - cellSize * 0.5 < pathCenterX + clearance) {
+        if (side === 'right' && cx - step * 0.5 < pathCenterX + clearance) {
             return false;
         }
     }
@@ -106,31 +107,36 @@ function canPlaceWall(placedCells, occupiedWithMargin, side, stage, gridCols, gr
  * wall archetypes all appear on both sides.
  */
 export function generateWallLayouts(stage) {
-    const cellSize = stage.cellSize;
-    const gridCols = Math.round(stage.width / cellSize);
-    const gridRows = Math.floor((stage.depth * (1 - stage.oceanRatio)) / cellSize);
-
-    const archetypes = ['straight', 'bend1', 'bend2'];
+    const s = stage.cellSize;
+    const step = stage.wallCellSize || s;
+    const gridCols = Math.round(stage.width / step);
+    const gridRows = Math.floor((stage.depth * (1 - stage.oceanRatio)) / step);
 
     const buildSidePlan = () => {
-        const plan = ['straight', 'bend1', 'bend2'];
-        for (let i = 0; i < 2; i++) {
-            plan.push(archetypes[Math.floor(Math.random() * archetypes.length)]);
-        }
-        return shuffle(plan);
+        // Guarantee all 3 archetypes (straight, bend1, bend2) appear on each side without overpacking 3+ bend2s
+        const extras = ['straight', 'bend1'];
+        const plan = [
+            'bend2',
+            'bend1',
+            'straight',
+            extras[Math.floor(Math.random() * extras.length)],
+            Math.random() < 0.35 ? 'bend2' : extras[Math.floor(Math.random() * extras.length)]
+        ];
+        const weight = { bend2: 3, bend1: 2, straight: 1 };
+        return shuffle(plan).sort((a, b) => weight[b] - weight[a]);
     };
 
-    for (let attempt = 0; attempt < 40; attempt++) {
-        const occupied = new Set();
+    for (let attempt = 0; attempt < 60; attempt++) {
+        const padCells = attempt < 45 ? 3 : 2;
+        const occupied = new Uint8Array(gridCols * gridRows);
         const walls = [];
         let failed = false;
 
         for (const side of ['left', 'right']) {
             const types = buildSidePlan();
-            const gxStart = side === 'left' ? 1 : Math.floor(gridCols * 0.5) + 1;
-            const gxEnd = side === 'left' ? Math.floor(gridCols * 0.5) - 1 : gridCols - 1;
+            const gxStart = side === 'left' ? 1 : Math.floor(gridCols * 0.5) + 2;
+            const gxEnd = side === 'left' ? Math.floor(gridCols * 0.5) - 2 : gridCols - 2;
 
-            // Divide side into loose vertical/horizontal candidates to avoid clumping
             const candidateOrigins = [];
             for (let gx = gxStart; gx < gxEnd; gx++) {
                 for (let gz = 1; gz < gridRows - 1; gz++) {
@@ -146,36 +152,42 @@ export function generateWallLayouts(stage) {
                 let placed = null;
 
                 for (const template of templateList) {
-                    const rot = Math.floor(Math.random() * 4);
-                    const mirror = Math.random() < 0.5;
-                    const variant = rotateAndNormalize(template, rot, mirror);
+                    const rots = shuffle([0, 1, 2, 3]);
+                    for (const rot of rots) {
+                        const mirror = Math.random() < 0.5;
+                        const variant = rotateAndNormalize(template, rot, mirror);
 
-                    for (const [ox, oz] of shuffledOrigins) {
-                        if (canPlaceWall(variant, occupied, side, stage, gridCols, gridRows, ox, oz)) {
-                            const worldCells = variant.map(([lx, lz]) => ({
-                                gx: ox + lx,
-                                gz: oz + lz,
-                                x: -stage.halfW + (ox + lx + 0.5) * cellSize,
-                                z: -stage.halfD + (oz + lz + 0.5) * cellSize
-                            }));
+                        for (const [ox, oz] of shuffledOrigins) {
+                            if (canPlaceWall(variant, occupied, side, stage, gridCols, gridRows, ox, oz)) {
+                                const worldCells = variant.map(([lx, lz]) => ({
+                                    gx: ox + lx,
+                                    gz: oz + lz,
+                                    x: -stage.halfW + (ox + lx + 0.5) * step,
+                                    z: -stage.halfD + (oz + lz + 0.5) * step
+                                }));
 
-                            // Mark 1-cell padding around placed wall so walls remain distinct
-                            for (const c of worldCells) {
-                                for (let dx = -1; dx <= 1; dx++) {
-                                    for (let dz = -1; dz <= 1; dz++) {
-                                        occupied.add(keyOf(c.gx + dx, c.gz + dz));
+                                for (const c of worldCells) {
+                                    for (let dx = -padCells; dx <= padCells; dx++) {
+                                        for (let dz = -padCells; dz <= padCells; dz++) {
+                                            const nx = c.gx + dx;
+                                            const nz = c.gz + dz;
+                                            if (nx >= 0 && nx < gridCols && nz >= 0 && nz < gridRows) {
+                                                occupied[nz * gridCols + nx] = 1;
+                                            }
+                                        }
                                     }
                                 }
-                            }
 
-                            placed = {
-                                side,
-                                type: wallType,
-                                style: (walls.length + wIdx) % 2 === 0 ? 'sandstone' : 'driftwood',
-                                cells: worldCells
-                            };
-                            break;
+                                placed = {
+                                    side,
+                                    type: wallType,
+                                    style: (walls.length + wIdx) % 2 === 0 ? 'sandstone' : 'driftwood',
+                                    cells: worldCells
+                                };
+                                break;
+                            }
                         }
+                        if (placed) break;
                     }
                     if (placed) break;
                 }
@@ -225,10 +237,11 @@ function pushQuad(positions, normals, uvs, indices, p0, p1, p2, p3, n, uScale = 
  */
 function buildMergedWallMeshes(pc, device, wall, stage) {
     const cellSet = new Set(wall.cells.map((c) => keyOf(c.gx, c.gz)));
-    const half = stage.cellSize * 0.485;
+    const wallCell = stage.wallCellSize || stage.cellSize;
+    const half = wallCell * 0.485;
     const hBody = stage.wallHeight * 0.84;
     const hCap = stage.wallHeight;
-    const capExpand = stage.cellSize * 0.03;
+    const capExpand = wallCell * 0.03;
 
     const bodyPos = [];
     const bodyNorm = [];
@@ -251,10 +264,10 @@ function buildMergedWallMeshes(pc, device, wall, stage) {
         const hasBack = cellSet.has(keyOf(c.gx, c.gz - 1));
         const hasFront = cellSet.has(keyOf(c.gx, c.gz + 1));
 
-        const x0 = c.x - (hasLeft ? stage.cellSize * 0.5 : half);
-        const x1 = c.x + (hasRight ? stage.cellSize * 0.5 : half);
-        const z0 = c.z - (hasBack ? stage.cellSize * 0.5 : half);
-        const z1 = c.z + (hasFront ? stage.cellSize * 0.5 : half);
+        const x0 = c.x - (hasLeft ? wallCell * 0.5 : half);
+        const x1 = c.x + (hasRight ? wallCell * 0.5 : half);
+        const z0 = c.z - (hasBack ? wallCell * 0.5 : half);
+        const z1 = c.z + (hasFront ? wallCell * 0.5 : half);
 
         // Main wall body (only exposed exterior sides)
         if (!hasFront) {
@@ -275,10 +288,10 @@ function buildMergedWallMeshes(pc, device, wall, stage) {
         }
 
         // Stylized overhanging top cap (gives crisp Brawl Stars silhouette from diagonal top-down)
-        const cx0 = c.x - (hasLeft ? stage.cellSize * 0.5 : half + capExpand);
-        const cx1 = c.x + (hasRight ? stage.cellSize * 0.5 : half + capExpand);
-        const cz0 = c.z - (hasBack ? stage.cellSize * 0.5 : half + capExpand);
-        const cz1 = c.z + (hasFront ? stage.cellSize * 0.5 : half + capExpand);
+        const cx0 = c.x - (hasLeft ? wallCell * 0.5 : half + capExpand);
+        const cx1 = c.x + (hasRight ? wallCell * 0.5 : half + capExpand);
+        const cz0 = c.z - (hasBack ? wallCell * 0.5 : half + capExpand);
+        const cz1 = c.z + (hasFront ? wallCell * 0.5 : half + capExpand);
 
         // Cap top
         pushQuad(capPos, capNorm, capUv, capIdx,
@@ -302,11 +315,11 @@ function buildMergedWallMeshes(pc, device, wall, stage) {
                 [cx0, hBody, cz0], [cx0, hBody, cz1], [cx0, hCap, cz1], [cx0, hCap, cz0], [-1, 0, 0], 1, 0.2);
         }
 
-        const pad = stage.cellSize * 0.11;
-        const sx0 = c.x - (hasLeft ? stage.cellSize * 0.5 : half + pad);
-        const sx1 = c.x + (hasRight ? stage.cellSize * 0.5 : half + pad);
-        const sz0 = c.z - (hasBack ? stage.cellSize * 0.5 : half + pad);
-        const sz1 = c.z + (hasFront ? stage.cellSize * 0.5 : half + pad);
+        const pad = wallCell * 0.11;
+        const sx0 = c.x - (hasLeft ? wallCell * 0.5 : half + pad);
+        const sx1 = c.x + (hasRight ? wallCell * 0.5 : half + pad);
+        const sz0 = c.z - (hasBack ? wallCell * 0.5 : half + pad);
+        const sz1 = c.z + (hasFront ? wallCell * 0.5 : half + pad);
         pushQuad(shadowPos, shadowNorm, shadowUv, shadowIdx,
             [sx0, 0.014, sz1], [sx1, 0.014, sz1], [sx1, 0.014, sz0], [sx0, 0.014, sz0], [0, 1, 0]);
     }

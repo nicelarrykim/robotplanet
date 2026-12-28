@@ -18,12 +18,17 @@ export function createUIManager(stage, loadout, callbacks) {
     const pHpFill = document.getElementById('p-hp-fill');
     const pMetaEl = document.getElementById('p-meta');
 
+    const enemyCard = document.getElementById('enemy-status-card');
+    const enemyLegendEl = document.getElementById('minimap-enemy-legend');
     const eHpText = document.getElementById('e-hp-text');
     const eHpFill = document.getElementById('e-hp-fill');
     const eMetaEl = document.getElementById('e-meta');
 
     const perfEl = document.getElementById('perf-stats');
     const qualityBtn = document.getElementById('quality-btn');
+    const debugBtn = document.getElementById('debug-btn');
+    const debugCanvas = document.getElementById('ai-debug-canvas');
+    const debugCtx = debugCanvas.getContext('2d');
     const minimapCanvas = document.getElementById('minimap-canvas');
     const minimapCtx = minimapCanvas.getContext('2d');
     const minimapBase = document.createElement('canvas');
@@ -79,7 +84,7 @@ export function createUIManager(stage, loadout, callbacks) {
         floatingPopups.push({
             el,
             worldX,
-            worldY: stage.wallHeight * 1.45,
+            worldY: stage.cellSize * 2.8,
             worldZ,
             age: 0,
             duration: 0.9
@@ -87,7 +92,7 @@ export function createUIManager(stage, loadout, callbacks) {
     }
 
     function renderLoadoutSummary() {
-        const w = WEAPONS[loadout.weapon] || WEAPONS.fist;
+        const w = WEAPONS[loadout.weapon] || WEAPONS.gun;
         const a = ARMORS[loadout.armor] || ARMORS.none;
         mainLoadoutEl.innerHTML = `
             <div class="loadout-chip">무기: <strong>${w.name}</strong> (데미지 ${w.damage})</div>
@@ -116,24 +121,27 @@ export function createUIManager(stage, loadout, callbacks) {
         if (activeFactoryTab === 'weapon') {
             const grid = document.createElement('div');
             grid.className = 'item-grid';
-            for (const key of ['gun', 'sword', 'bomb', 'fist']) {
+            for (const key of ['gun', 'sword', 'bomb']) {
                 const w = WEAPONS[key];
-                const selected = loadout.weapon === w.id;
+                const isDisabled = Boolean(w.disabled);
+                const selected = !isDisabled && loadout.weapon === w.id;
                 const card = document.createElement('div');
-                card.className = `item-card ${selected ? 'selected' : ''}`;
+                card.className = `item-card ${selected ? 'selected' : ''} ${isDisabled ? 'disabled' : ''}`;
                 card.innerHTML = `
                     <div>
-                        <div class="item-title">${w.name}${w.id === 'fist' ? ' (기본)' : ''}</div>
+                        <div class="item-title">${w.name}${isDisabled ? ' (비활성화)' : ' (기본)'}</div>
                         <div class="item-desc">${w.desc}</div>
                     </div>
-                    <button class="btn ${selected ? '' : 'secondary'}" type="button">
-                        ${selected ? '장착 중' : '장착하기'}
+                    <button class="btn ${selected ? '' : 'secondary'}" type="button" ${isDisabled ? 'disabled' : ''}>
+                        ${isDisabled ? '비활성화됨' : (selected ? '장착 중' : '장착하기')}
                     </button>
                 `;
-                card.querySelector('button').addEventListener('click', () => {
-                    loadout.weapon = w.id;
-                    renderFactory();
-                });
+                if (!isDisabled) {
+                    card.querySelector('button').addEventListener('click', () => {
+                        loadout.weapon = w.id;
+                        renderFactory();
+                    });
+                }
                 grid.appendChild(card);
             }
             factoryContentEl.appendChild(grid);
@@ -176,6 +184,7 @@ export function createUIManager(stage, loadout, callbacks) {
         resultScreen.classList.toggle('hidden', mode !== 'result');
         battleHud.classList.toggle('hidden', mode !== 'battle');
         worldOverlay.classList.toggle('hidden', mode !== 'battle');
+        debugCanvas.classList.toggle('hidden', mode !== 'battle');
         if (mode === 'menu') renderLoadoutSummary();
         if (mode === 'factory') renderFactory();
     }
@@ -207,26 +216,15 @@ export function createUIManager(stage, loadout, callbacks) {
         }
 
         pills.push(`<span class="pill">${a.name}</span>`);
-        pills.push(`<span class="pill">이속 ${st.currentSpeedStat}${st.inWater ? ' (물속)' : ''}</span>`);
 
         if (st.armor === 'camo') {
             if (st.camoActive) {
-                pills.push(
-                    st.camoSuccess
-                        ? `<span class="pill camo-ok">위장 성공 ${st.camoTimer.toFixed(1)}s</span>`
-                        : `<span class="pill camo-fail">위장 실패 ${st.camoTimer.toFixed(1)}s</span>`
-                );
+                pills.push(`<span class="pill camo-ok">위장 ${st.camoTimer.toFixed(1)}s</span>`);
             } else if (st.camoCooldown > 0) {
                 pills.push(`<span class="pill">위장 쿨 ${Math.ceil(st.camoCooldown)}s</span>`);
             } else {
                 pills.push('<span class="pill camo-ok">M 위장 준비</span>');
             }
-        }
-        if (st.visionFovDeg) {
-            const holdInfo = st.visionHoldTimer > 0 && st.visionFovDeg > 90
-                ? ` (${st.visionHoldTimer.toFixed(1)}s)`
-                : '';
-            pills.push(`<span class="pill">시야 ${st.visionFovDeg}°${holdInfo}</span>`);
         }
         return pills.join('');
     }
@@ -258,8 +256,9 @@ export function createUIManager(stage, loadout, callbacks) {
         ctx.fill();
 
         // Walls
-        const cellW = (stage.cellSize / stage.width) * minimapW;
-        const cellH = (stage.cellSize / stage.depth) * minimapH;
+        const wallCell = stage.wallCellSize || stage.cellSize;
+        const cellW = (wallCell / stage.width) * minimapW;
+        const cellH = (wallCell / stage.depth) * minimapH;
         for (const wall of walls) {
             const isWood = wall.style === 'driftwood';
             for (const c of wall.cells) {
@@ -307,57 +306,170 @@ export function createUIManager(stage, loadout, callbacks) {
         return tempScreen;
     }
 
-    function updateUnitOverlay(pc, tag, unit, cameraComp, labelPrefix, isVisibleToViewer = true) {
+    function updateUnitOverlay(pc, tag, unit, cameraComp, labelPrefix) {
+        if (!unit || unit.state.hp <= 0) {
+            tag.el.classList.add('hidden');
+            return;
+        }
         const st = unit.state;
-        const visible = isVisibleToViewer && st.hp > 0;
-        tag.el.classList.toggle('hidden', !visible);
-        if (!visible) return;
+        tag.el.classList.remove('hidden');
 
-        // Read directly from the synced 3D entity position so the HUD tag and robot mesh never separate
         const entityPos = unit.entity.getLocalPosition();
-        const screen = projectToScreen(pc, cameraComp, entityPos.x, stage.wallHeight * 1.38, entityPos.z);
+        const tagWorldY = st.visualHeight ? st.visualHeight * 1.06 : stage.wallHeight * 1.38;
+        const screen = projectToScreen(pc, cameraComp, entityPos.x, tagWorldY, entityPos.z);
+        const minTop = 64;
+        const maxTop = typeof window !== 'undefined' ? window.innerHeight - 30 : 1200;
         tag.el.style.left = `${screen.x}px`;
-        tag.el.style.top = `${screen.y}px`;
+        tag.el.style.top = `${Math.max(minTop, Math.min(maxTop, screen.y))}px`;
         tag.hpFill.style.width = `${Math.max(0, (st.hp / st.maxHp) * 100)}%`;
 
-        let suffix = '';
-        if (st.camoActive) suffix = st.camoSuccess ? ' (은신)' : ' (발각)';
-        else if (st.guarding) suffix = ' (방어)';
+        const suffix = st.guarding ? ' (방어)' : '';
         tag.labelEl.textContent = `${labelPrefix} ${st.hp}${suffix}`;
     }
 
-    function updateBattleHUD(pc, dt, cameraComp, player, enemy, fpsText, visibilityState = {}) {
-        const ps = player.state;
+    function renderAIDebug(pc, cameraComp, player, enemy, aiDebug) {
+        const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const h = typeof window !== 'undefined' ? window.innerHeight : 720;
+        if (debugCanvas.width !== w || debugCanvas.height !== h) {
+            debugCanvas.width = w;
+            debugCanvas.height = h;
+        }
+        debugCtx.clearRect(0, 0, w, h);
+        if (!aiDebug || !enemy || enemy.state.hp <= 0) return;
+
         const es = enemy.state;
-        const playerSeesEnemy = visibilityState.playerSeesEnemy ?? false;
-        const aiSeesPlayer = visibilityState.aiSeesPlayer ?? false;
-        const aiHasLkp = visibilityState.aiHasLkp ?? false;
+        const ps = player.state;
+        const eScreen = projectToScreen(pc, cameraComp, es.x, stage.cellSize * 0.6, es.z);
+        const ex = eScreen.x;
+        const ey = eScreen.y;
+
+        const pScreen = projectToScreen(pc, cameraComp, ps.x, stage.cellSize * 0.6, ps.z);
+        const px = pScreen.x;
+        const py = pScreen.y;
+
+        // 1) LOS line
+        debugCtx.save();
+        debugCtx.lineWidth = 2;
+        debugCtx.setLineDash(aiDebug.losClear ? [] : [6, 5]);
+        debugCtx.strokeStyle = aiDebug.losClear ? 'rgba(90, 255, 140, 0.7)' : 'rgba(255, 90, 90, 0.85)';
+        debugCtx.beginPath();
+        debugCtx.moveTo(ex, ey);
+        debugCtx.lineTo(px, py);
+        debugCtx.stroke();
+        debugCtx.setLineDash([]);
+
+        // 2) Corner detour waypoints + Target Anchor marker
+        if (aiDebug.waypoints && aiDebug.waypoints.length > 0) {
+            debugCtx.strokeStyle = '#5effd8';
+            debugCtx.lineWidth = 2;
+            debugCtx.setLineDash([4, 4]);
+            debugCtx.beginPath();
+            debugCtx.moveTo(ex, ey);
+            const wpScreens = [];
+            for (const wp of aiDebug.waypoints) {
+                const ws = projectToScreen(pc, cameraComp, wp.x, 0.1, wp.z);
+                wpScreens.push(ws);
+                debugCtx.lineTo(ws.x, ws.y);
+            }
+            if (aiDebug.anchor) {
+                const aScreen = projectToScreen(pc, cameraComp, aiDebug.anchor.x, 0.1, aiDebug.anchor.z);
+                debugCtx.lineTo(aScreen.x, aScreen.y);
+            }
+            debugCtx.stroke();
+            debugCtx.setLineDash([]);
+
+            debugCtx.fillStyle = '#5effd8';
+            for (const ws of wpScreens) {
+                debugCtx.beginPath();
+                debugCtx.arc(ws.x, ws.y, 4.5, 0, Math.PI * 2);
+                debugCtx.fill();
+            }
+        }
+
+        if (aiDebug.anchor) {
+            const aScreen = projectToScreen(pc, cameraComp, aiDebug.anchor.x, 0.1, aiDebug.anchor.z);
+            debugCtx.strokeStyle = '#ffdf5e';
+            debugCtx.fillStyle = 'rgba(255, 223, 94, 0.25)';
+            debugCtx.lineWidth = 2;
+            debugCtx.beginPath();
+            debugCtx.arc(aScreen.x, aScreen.y, 11, 0, Math.PI * 2);
+            debugCtx.fill();
+            debugCtx.stroke();
+
+            if (!aiDebug.waypoints || aiDebug.waypoints.length === 0) {
+                debugCtx.beginPath();
+                debugCtx.moveTo(ex, ey);
+                debugCtx.lineTo(aScreen.x, aScreen.y);
+                debugCtx.stroke();
+            }
+        }
+
+        // 3) Delayed Aim Point crosshair
+        if (aiDebug.aimPoint) {
+            const mScreen = projectToScreen(pc, cameraComp, aiDebug.aimPoint.x, 0.2, aiDebug.aimPoint.z);
+            debugCtx.strokeStyle = '#ff8c3a';
+            debugCtx.lineWidth = 2;
+            debugCtx.beginPath();
+            debugCtx.moveTo(mScreen.x - 8, mScreen.y);
+            debugCtx.lineTo(mScreen.x + 8, mScreen.y);
+            debugCtx.moveTo(mScreen.x, mScreen.y - 8);
+            debugCtx.lineTo(mScreen.x, mScreen.y + 8);
+            debugCtx.stroke();
+        }
+
+        // 4) Move / Dodge / Separation vectors
+        const drawVec = (vec, color, scaleDist) => {
+            if (!vec || (Math.abs(vec[0]) < 1e-3 && Math.abs(vec[1]) < 1e-3)) return;
+            const tip = projectToScreen(pc, cameraComp, es.x + vec[0] * scaleDist, stage.cellSize * 0.6, es.z + vec[1] * scaleDist);
+            debugCtx.strokeStyle = color;
+            debugCtx.lineWidth = 3;
+            debugCtx.beginPath();
+            debugCtx.moveTo(ex, ey);
+            debugCtx.lineTo(tip.x, tip.y);
+            debugCtx.stroke();
+        };
+        drawVec(aiDebug.moveVec, '#39e6ff', stage.cellSize * 2.2);
+        drawVec(aiDebug.dodgeVec, '#ffe640', stage.cellSize * 2.2);
+        drawVec(aiDebug.sepVec, '#ff5cf4', stage.cellSize * 2.0);
+
+        // 5) State & Role badge
+        const badgeText = `${aiDebug.state} | ${aiDebug.role}${aiDebug.hasAttackToken ? ' [TOKEN]' : ''}`;
+        debugCtx.font = 'bold 12px monospace';
+        const textW = debugCtx.measureText(badgeText).width;
+        debugCtx.fillStyle = 'rgba(10, 22, 34, 0.85)';
+        debugCtx.fillRect(ex - textW * 0.5 - 6, ey + 26, textW + 12, 20);
+        debugCtx.fillStyle = '#9dffb8';
+        debugCtx.fillText(badgeText, ex - textW * 0.5, ey + 40);
+        debugCtx.restore();
+    }
+
+    function updateBattleHUD(pc, dt, cameraComp, player, enemy, fpsText, aiDebug = null) {
+        const ps = player.state;
 
         pHpText.textContent = `${ps.hp} / ${ps.maxHp}`;
         pHpFill.style.width = `${Math.max(0, (ps.hp / ps.maxHp) * 100)}%`;
-        const pSightPill = aiSeesPlayer
-            ? '<span class="pill camo-fail">적에게 발각됨</span>'
-            : (aiHasLkp
-                ? '<span class="pill accent">적 마지막 위치 수색</span>'
-                : '<span class="pill camo-ok">적 시야 밖</span>');
-        pMetaEl.innerHTML = formatUnitPills(ps) + pSightPill;
+        pMetaEl.innerHTML = formatUnitPills(ps);
 
-        eHpText.textContent = `${es.hp} / ${es.maxHp}`;
-        eHpFill.style.width = `${Math.max(0, (es.hp / es.maxHp) * 100)}%`;
-        const eSightPill = playerSeesEnemy
-            ? '<span class="pill">내 시야에 포착</span>'
-            : '<span class="pill accent">내 시야 밖 (미니맵 참고)</span>';
-        eMetaEl.innerHTML = formatUnitPills(es) + eSightPill;
+        const hasEnemy = Boolean(enemy);
+        enemyCard.classList.toggle('hidden', !hasEnemy);
+        enemyLegendEl.classList.toggle('hidden', !hasEnemy);
+        if (hasEnemy) {
+            const es = enemy.state;
+            eHpText.textContent = `${es.hp} / ${es.maxHp}`;
+            eHpFill.style.width = `${Math.max(0, (es.hp / es.maxHp) * 100)}%`;
+            eMetaEl.innerHTML = formatUnitPills(es);
+        }
 
         if (fpsText) perfEl.textContent = fpsText;
 
-        // Render minimap: static terrain/walls + player blue dot + enemy red dot
+        // Render minimap: static terrain/walls + player blue dot (and enemy red dot when active)
         minimapCtx.drawImage(minimapBase, 0, 0);
-        drawMinimapDot(enemy, '#ff3b3b');
+        if (hasEnemy) drawMinimapDot(enemy, '#ff3b3b');
         drawMinimapDot(player, '#2699ff');
 
-        updateUnitOverlay(pc, playerTag, player, cameraComp, '나', true);
-        updateUnitOverlay(pc, enemyTag, enemy, cameraComp, '적', playerSeesEnemy);
+        updateUnitOverlay(pc, playerTag, player, cameraComp, '나');
+        updateUnitOverlay(pc, enemyTag, enemy, cameraComp, '적');
+        renderAIDebug(pc, cameraComp, player, enemy, aiDebug);
 
         for (let i = floatingPopups.length - 1; i >= 0; i--) {
             const p = floatingPopups[i];
@@ -386,7 +498,7 @@ export function createUIManager(stage, loadout, callbacks) {
     document.getElementById('factory-back-btn').addEventListener('click', () => setScreen('menu'));
     document.getElementById('factory-start-btn').addEventListener('click', () => callbacks.onStartGame());
     document.getElementById('factory-reset-btn').addEventListener('click', () => {
-        loadout.weapon = 'fist';
+        loadout.weapon = 'gun';
         loadout.armor = 'none';
         renderFactory();
     });
@@ -396,6 +508,7 @@ export function createUIManager(stage, loadout, callbacks) {
     document.getElementById('result-factory-btn').addEventListener('click', () => setScreen('factory'));
     document.getElementById('result-menu-btn').addEventListener('click', () => setScreen('menu'));
     qualityBtn.addEventListener('click', () => callbacks.onToggleQuality());
+    debugBtn.addEventListener('click', () => callbacks.onToggleDebug());
 
     renderLoadoutSummary();
 
@@ -408,6 +521,9 @@ export function createUIManager(stage, loadout, callbacks) {
         clearPopups,
         setQualityLabel: (highQuality) => {
             qualityBtn.textContent = highQuality ? '품질: 고사양' : '품질: 저사양';
+        },
+        setDebugLabel: (enabled) => {
+            debugBtn.textContent = enabled ? '디버그: ON (V)' : '디버그: OFF (V)';
         },
         setEngineStatus: (text, isError = false) => {
             if (!engineStatusEl) return;

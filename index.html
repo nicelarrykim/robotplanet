@@ -25,12 +25,15 @@
         .hidden { display: none !important; }
 
         /* Floating unit overhead bars & damage popups */
-        #world-overlay {
+        #world-overlay, #ai-debug-canvas {
             position: fixed;
             inset: 0;
             pointer-events: none;
             overflow: hidden;
             z-index: 5;
+        }
+        #ai-debug-canvas {
+            z-index: 7;
         }
         .unit-tag {
             position: absolute;
@@ -222,6 +225,11 @@
         }
         .btn:hover { background: #ffe08a; }
         .btn:active { transform: scale(0.97); }
+        .btn:disabled {
+            cursor: not-allowed;
+            opacity: 0.6;
+            pointer-events: none;
+        }
         .btn.secondary {
             background: rgba(255, 255, 255, 0.14);
             color: #f0f8ff;
@@ -374,6 +382,13 @@
             border-color: #42e8ff;
             background: rgba(45, 195, 255, 0.14);
         }
+        .item-card.disabled {
+            opacity: 0.45;
+            filter: grayscale(0.55);
+        }
+        #application-canvas.battle-active {
+            cursor: crosshair;
+        }
         .item-title {
             font-size: 16px;
             font-weight: 800;
@@ -416,6 +431,7 @@
 <body>
     <canvas id="application-canvas"></canvas>
     <div id="world-overlay"></div>
+    <canvas id="ai-debug-canvas"></canvas>
 
     <!-- Battle HUD -->
     <div id="battle-hud" class="hidden">
@@ -430,7 +446,7 @@
                     <div id="p-meta" class="status-meta"></div>
                 </div>
 
-                <div class="status-card enemy">
+                <div id="enemy-status-card" class="status-card enemy hidden">
                     <div class="status-head">
                         <span>적 로봇 (좌측 시작)</span>
                         <span id="e-hp-text">100 / 100</span>
@@ -444,20 +460,21 @@
                 <canvas id="minimap-canvas" width="160" height="90"></canvas>
                 <div class="minimap-legend">
                     <span><i class="dot-blue"></i>나</span>
-                    <span><i class="dot-red"></i>적</span>
+                    <span id="minimap-enemy-legend" class="hidden"><i class="dot-red"></i>적</span>
                 </div>
             </div>
 
             <div class="hud-controls">
                 <span id="perf-stats">-- FPS</span>
                 <button id="regen-btn" class="btn" type="button">벽 재배치 (R)</button>
+                <button id="debug-btn" class="btn secondary" type="button">디버그: OFF (V)</button>
                 <button id="quality-btn" class="btn secondary" type="button">품질: 저사양</button>
                 <button id="to-menu-btn" class="btn secondary" type="button">메인으로</button>
             </div>
         </div>
 
         <div id="battle-controls-hint" class="hud-bottom">
-            WASD 이동 · J 공격/발사 · N 재장전/칼방어(WASD 회전) · M 보호색 위장
+            WASD 이동 · 마우스 방향 조준 · 좌클릭 발사(유지 시 연사) · 우클릭 재장전 · M 보호색 · V AI디버그 · R 벽 재배치
         </div>
     </div>
 
@@ -486,7 +503,7 @@
             <div id="factory-tabs" class="tab-bar"></div>
             <div id="factory-content"></div>
             <div class="factory-footer">
-                <button id="factory-reset-btn" class="btn secondary" type="button">기본 장비로 초기화 (주먹 + 맨몸)</button>
+                <button id="factory-reset-btn" class="btn secondary" type="button">기본 장비로 초기화 (총 + 맨몸)</button>
                 <div style="display:flex; gap:8px;">
                     <button id="factory-back-btn" class="btn secondary" type="button">메인 화면</button>
                     <button id="factory-start-btn" class="btn" type="button">바로 게임 시작</button>

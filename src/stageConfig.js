@@ -13,8 +13,9 @@ export function createStageConfig(viewportAspect) {
     // Center path width is 1/20 of stage width
     const pathWidth = width / 20;
 
-    // Grid cell size scaled cleanly so walls feel Brawl-like across aspect ratios
+    // Grid cell size scaled cleanly across aspect ratios; wallCellSize packs 2x-longer walls with wide gaps
     const cellSize = width / 30;
+    const wallCellSize = cellSize * 0.48;
     const wallHeight = cellSize * 1.15;
 
     return {
@@ -25,6 +26,7 @@ export function createStageConfig(viewportAspect) {
         pathWidth,
         pathHalfW: pathWidth * 0.5,
         cellSize,
+        wallCellSize,
         wallHeight,
         oceanRatio: 0.20, // Bottom 1/5 of stage height
         surroundScaleX: 1.55,
@@ -78,30 +80,53 @@ export function getPathHalfWidthU(v) {
     );
 }
 
+function makeLine(len) {
+    return Array.from({ length: len }, (_, i) => [i, 0]);
+}
+
+function makeBend1(legA, legB) {
+    const cells = [];
+    for (let i = 0; i < legA; i++) cells.push([i, 0]);
+    for (let i = 1; i <= legB; i++) cells.push([legA - 1, i]);
+    return cells;
+}
+
+function makeZBend(legA, legB, legC) {
+    const cells = [];
+    for (let i = 0; i < legA; i++) cells.push([i, 0]);
+    for (let i = 1; i <= legB; i++) cells.push([legA - 1, i]);
+    for (let i = 1; i <= legC; i++) cells.push([legA - 1 + i, legB]);
+    return cells;
+}
+
+function makeUBend(widthSegs, sideSegs) {
+    const cells = [];
+    for (let i = 0; i < sideSegs; i++) cells.push([0, i]);
+    for (let i = 0; i < widthSegs; i++) cells.push([i, sideSegs]);
+    for (let i = 0; i < sideSegs; i++) cells.push([widthSegs - 1, sideSegs - 1 - i]);
+    return cells;
+}
+
 /**
- * Modular grid templates for the three required wall archetypes:
- *   - straight : 1자벽
+ * Modular grid templates (wallCellSize = 0.55 * cellSize) producing ~2x longer walls:
+ *   - straight : 1자벽 (14..18 subcells = ~7.7..9.9 cellSizes)
  *   - bend1    : 한번 꺽인벽 (L / ㄱ shape)
  *   - bend2    : 두번 꺽인벽 (Z / ㄹ / ㄷ shape)
  */
 export const WALL_TEMPLATES = {
     straight: [
-        [[0, 0], [1, 0], [2, 0], [3, 0]],
-        [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]],
-        [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [5, 0]]
+        makeLine(15),
+        makeLine(17),
+        makeLine(19)
     ],
     bend1: [
-        [[0, 0], [1, 0], [2, 0], [3, 0], [3, 1], [3, 2]],
-        [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [4, 1], [4, 2]],
-        [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2], [2, 3]],
-        [[0, 0], [1, 0], [2, 0], [3, 0], [3, 1], [3, 2], [3, 3]]
+        makeBend1(10, 7),
+        makeBend1(11, 7),
+        makeBend1(9, 8)
     ],
     bend2: [
-        // Z / ㄹ shapes (2 right-angle bends)
-        [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2], [3, 2], [4, 2]],
-        [[0, 0], [1, 0], [1, 1], [1, 2], [1, 3], [2, 3], [3, 3]],
-        // U / ㄷ shapes (2 right-angle bends)
-        [[0, 0], [0, 1], [0, 2], [1, 2], [2, 2], [3, 2], [3, 1], [3, 0]],
-        [[0, 0], [0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [4, 0]]
+        makeZBend(7, 5, 6),
+        makeZBend(6, 6, 6),
+        makeUBend(9, 5)
     ]
 };
