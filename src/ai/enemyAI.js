@@ -85,9 +85,10 @@ function clampToStage(x, z, radius, stage) {
 /**
  * Finds the nearest reachable ground point behind a wall that blocks player LOS.
  */
-function findCoverAnchor(unitPos, playerPos, walls, stage, radius) {
+function findCoverAnchor(unitPos, playerPos, walls, stage, radius, preferFar = false) {
     const wallCell = stage.wallCellSize || stage.cellSize;
     const offset = wallCell * 0.5 + radius + stage.cellSize * 0.60;
+    const awayWeight = preferFar ? 0.70 : 0.25;
     let best = null;
     let bestScore = Infinity;
 
@@ -102,7 +103,7 @@ function findCoverAnchor(unitPos, playerPos, walls, stage, radius) {
 
             const distMe = Math.hypot(cx - unitPos.x, cz - unitPos.z);
             const distPlayer = Math.hypot(cx - playerPos.x, cz - playerPos.z);
-            const score = distMe - distPlayer * 0.25;
+            const score = distMe - distPlayer * awayWeight;
             if (score < bestScore) {
                 bestScore = score;
                 best = { x: cx, z: cz };
@@ -397,21 +398,29 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
             desiredX = hx;
             desiredZ = hz;
         } else if (controller.state === AI_STATES.RETREAT || controller.state === AI_STATES.RELOAD_COVER) {
+            const preferFar = controller.state === AI_STATES.RETREAT;
+            const anchorDist = controller.anchor ? Math.hypot(controller.anchor.x - st.x, controller.anchor.z - st.z) : Infinity;
+            const anchorExposed =
+                controller.anchor &&
+                hasLineOfSight(controller.anchor.x, controller.anchor.z, delayedPlayer.x, delayedPlayer.z, walls, stage);
             const needNewAnchor =
                 !controller.anchor ||
-                Math.hypot(controller.anchor.x - st.x, controller.anchor.z - st.z) < s * 0.65;
+                anchorExposed ||
+                (anchorDist < s * 0.65 && (losClear || dist < s * 5.0));
             if (needNewAnchor) {
-                controller.anchor = findCoverAnchor(st, delayedPlayer, walls, stage, st.radius);
+                controller.anchor = findCoverAnchor(st, delayedPlayer, walls, stage, st.radius, preferFar);
             }
             navGoal = controller.anchor;
             const [ax, az, aDist] = norm2D(controller.anchor.x - st.x, controller.anchor.z - st.z);
             if (aDist < s * 0.55) {
-                desiredX = perpX * 0.45;
-                desiredZ = perpZ * 0.45;
+                // Keep strafing / leaning back slightly if player closes in
+                const backBias = dist < s * 6.0 ? -0.45 : 0;
+                desiredX = perpX * 0.55 + toPx * backBias;
+                desiredZ = perpZ * 0.55 + toPz * backBias;
                 navGoal = null;
             } else {
-                desiredX = ax + perpX * 0.14;
-                desiredZ = az + perpZ * 0.14;
+                desiredX = ax + perpX * 0.18;
+                desiredZ = az + perpZ * 0.18;
             }
         } else if (controller.state === AI_STATES.FLANK) {
             const needNewFlank =
@@ -577,7 +586,9 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         updateFSM(dt, player.state, losClear, heartState);
 
         if (
-            (controller.state === AI_STATES.RELOAD_COVER || controller.state === AI_STATES.SEEK_HEART) &&
+            (controller.state === AI_STATES.RELOAD_COVER ||
+                controller.state === AI_STATES.SEEK_HEART ||
+                controller.state === AI_STATES.RETREAT) &&
             st.weapon === 'gun' &&
             st.reloadTimer <= 0 &&
             st.ammo <= 0
@@ -605,14 +616,19 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
 
         unit.update(dt, dirX, dirZ, aimPoint, walls, false, enableAnimations, speedScale);
 
+        const distToPlayer = Math.hypot(player.state.x - st.x, player.state.z - st.z);
+        const maxShootRange = ((WEAPONS[st.weapon]?.bulletRangeFactor) || 16.0) * s;
+
         if (
             (controller.state === AI_STATES.COMMIT ||
                 controller.state === AI_STATES.POKE ||
                 controller.state === AI_STATES.FLANK ||
-                controller.state === AI_STATES.SEEK_HEART) &&
+                controller.state === AI_STATES.SEEK_HEART ||
+                controller.state === AI_STATES.RETREAT) &&
             st.attackCooldown <= 0 &&
             st.reloadTimer <= 0 &&
-            losClear
+            losClear &&
+            distToPlayer <= maxShootRange
         ) {
             combat.tryAttack(unit, player, walls);
         }

@@ -433,7 +433,7 @@ async function initEngine() {
         hearts = createHeartSystem(pc, app, stage, {
             onSpawn: (pos) => {
                 sfx.playHeartSpawn();
-                ui.spawnFloatingPopup(pos.x, pos.z, '에너지 하트 등장! (+10)', 'heal');
+                ui.spawnFloatingPopup(pos.x, pos.z, '에너지 하트 등장! (+30)', 'heal');
             },
             onPickup: (unit, gained, pos) => {
                 sfx.playHeartPickup(unit.state.isEnemy);
