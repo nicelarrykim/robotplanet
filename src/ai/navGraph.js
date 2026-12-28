@@ -6,8 +6,19 @@ import { segmentIntersectsAABB, pointHitsWall } from '../combatSystem.js';
  */
 export function hasWalkableLine(x1, z1, x2, z2, walls, stage, clearance = 0) {
     const cellHalf = (stage.wallCellSize || stage.cellSize) * 0.485 + clearance;
-    for (const wall of walls) {
-        for (const c of wall.cells) {
+    for (let w = 0; w < walls.length; w++) {
+        const wall = walls[w];
+        const b = wall.bounds;
+        if (b && !segmentIntersectsAABB(
+            x1, z1, x2, z2,
+            b.minX - cellHalf, b.maxX + cellHalf,
+            b.minZ - cellHalf, b.maxZ + cellHalf
+        )) {
+            continue;
+        }
+        const cells = wall.cells;
+        for (let i = 0; i < cells.length; i++) {
+            const c = cells[i];
             if (segmentIntersectsAABB(
                 x1, z1, x2, z2,
                 c.x - cellHalf, c.x + cellHalf,
@@ -98,43 +109,54 @@ export function buildWallNavGraph(walls, stage, clearance) {
         }
     }
 
+    const nCount = nodes.length;
     return {
         nodes,
         adj,
         walls,
         stage,
-        clearance
+        clearance,
+        // Pre-allocated Dijkstra scratch buffers for zero per-call typed array churn
+        scratch: {
+            dist: new Float64Array(nCount),
+            goalCost: new Float64Array(nCount),
+            prev: new Int32Array(nCount),
+            visited: new Uint8Array(nCount)
+        }
     };
 }
 
-function collectVisibleNodes(graph, px, pz, strictClearance) {
+function fillVisibleCosts(graph, px, pz, strictClearance, targetCosts) {
     const { nodes, walls, stage } = graph;
-    const out = [];
+    targetCosts.fill(Infinity);
+    let count = 0;
+
     for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         if (hasWalkableLine(px, pz, n.x, n.z, walls, stage, strictClearance)) {
-            out.push({ id: i, cost: Math.hypot(n.x - px, n.z - pz) });
+            targetCosts[i] = Math.hypot(n.x - px, n.z - pz);
+            count++;
         }
     }
-    if (out.length > 0) return out;
+    if (count > 0) return count;
 
-    // Fallback when unit/anchor is pressed right against a wall surface
     for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         if (hasWalkableLine(px, pz, n.x, n.z, walls, stage, strictClearance * 0.25)) {
-            out.push({ id: i, cost: Math.hypot(n.x - px, n.z - pz) });
+            targetCosts[i] = Math.hypot(n.x - px, n.z - pz);
+            count++;
         }
     }
-    if (out.length > 0) return out;
+    if (count > 0) return count;
 
-    // Last-resort unpadded LOS
     for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         if (hasWalkableLine(px, pz, n.x, n.z, walls, stage, 0)) {
-            out.push({ id: i, cost: Math.hypot(n.x - px, n.z - pz) });
+            targetCosts[i] = Math.hypot(n.x - px, n.z - pz);
+            count++;
         }
     }
-    return out;
+    return count;
 }
 
 /**
@@ -144,34 +166,18 @@ function collectVisibleNodes(graph, px, pz, strictClearance) {
 export function findDetourPath(graph, fromX, fromZ, toX, toZ) {
     if (!graph || graph.nodes.length === 0) return null;
 
-    const { nodes, adj, walls, stage, clearance } = graph;
+    const { nodes, adj, walls, stage, clearance, scratch } = graph;
     if (hasWalkableLine(fromX, fromZ, toX, toZ, walls, stage, clearance * 0.85)) {
         return null;
     }
 
-    const startEdges = collectVisibleNodes(graph, fromX, fromZ, clearance * 0.8);
-    const goalEdges = collectVisibleNodes(graph, toX, toZ, clearance * 0.8);
-    if (startEdges.length === 0 || goalEdges.length === 0) {
-        return null;
-    }
-
-    const goalCostMap = new Map();
-    for (const ge of goalEdges) {
-        goalCostMap.set(ge.id, ge.cost);
-    }
+    const { dist, goalCost, prev, visited } = scratch;
+    if (fillVisibleCosts(graph, fromX, fromZ, clearance * 0.8, dist) === 0) return null;
+    if (fillVisibleCosts(graph, toX, toZ, clearance * 0.8, goalCost) === 0) return null;
 
     const nCount = nodes.length;
-    const dist = new Float64Array(nCount);
-    const prev = new Int32Array(nCount);
-    const visited = new Uint8Array(nCount);
-    dist.fill(Infinity);
     prev.fill(-1);
-
-    for (const se of startEdges) {
-        if (se.cost < dist[se.id]) {
-            dist[se.id] = se.cost;
-        }
-    }
+    visited.fill(0);
 
     let bestGoalNode = -1;
     let bestTotalCost = Infinity;
@@ -188,13 +194,15 @@ export function findDetourPath(graph, fromX, fromZ, toX, toZ) {
         if (u === -1 || minD >= bestTotalCost) break;
         visited[u] = 1;
 
-        const gCost = goalCostMap.get(u);
-        if (gCost !== undefined && minD + gCost < bestTotalCost) {
+        const gCost = goalCost[u];
+        if (gCost < Infinity && minD + gCost < bestTotalCost) {
             bestTotalCost = minD + gCost;
             bestGoalNode = u;
         }
 
-        for (const edge of adj[u]) {
+        const edges = adj[u];
+        for (let e = 0; e < edges.length; e++) {
+            const edge = edges[e];
             if (visited[edge.to]) continue;
             const nd = minD + edge.cost;
             if (nd < dist[edge.to]) {

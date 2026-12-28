@@ -512,10 +512,18 @@ export function createRobotUnit(pc, app, stage, options = {}) {
 
     function clampAndCollide(walls) {
         const wallHalf = (stage.wallCellSize || stage.cellSize) * 0.485;
+        const boundPad = wallHalf + state.radius;
 
         for (let pass = 0; pass < 2; pass++) {
-            for (const wall of walls) {
-                for (const c of wall.cells) {
+            for (let w = 0; w < walls.length; w++) {
+                const wall = walls[w];
+                const b = wall.bounds;
+                if (b && (state.x < b.minX - boundPad || state.x > b.maxX + boundPad || state.z < b.minZ - boundPad || state.z > b.maxZ + boundPad)) {
+                    continue;
+                }
+                const cells = wall.cells;
+                for (let i = 0; i < cells.length; i++) {
+                    const c = cells[i];
                     const [nx, nz] = resolveCircleAABB(
                         state.x,
                         state.z,

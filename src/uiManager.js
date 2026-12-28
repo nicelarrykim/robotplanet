@@ -49,6 +49,19 @@ export function createUIManager(stage, loadout, callbacks) {
     let activeFactoryTab = 'weapon';
     let reloadWarningTimer = 0;
 
+    // Cached HUD strings to skip redundant DOM / innerHTML writes every frame
+    let lastPHpText = '';
+    let lastPHpWidth = '';
+    let lastPMetaHtml = '';
+    let lastEHpText = '';
+    let lastEHpWidth = '';
+    let lastEMetaHtml = '';
+    let lastHeartStatus = '';
+    let lastEnemyLegendHidden = null;
+    let lastHeartLegendHidden = null;
+    let lastEnemyCardHidden = null;
+    let lastFpsText = '';
+
     // Create overhead unit tags
     function makeUnitTag(label, isEnemy) {
         const el = document.createElement('div');
@@ -189,8 +202,8 @@ export function createUIManager(stage, loadout, callbacks) {
         resultScreen.classList.toggle('hidden', mode !== 'result');
         battleHud.classList.toggle('hidden', mode !== 'battle');
         worldOverlay.classList.toggle('hidden', mode !== 'battle');
-        debugCanvas.classList.toggle('hidden', mode !== 'battle');
         if (mode !== 'battle') {
+            debugCanvas.classList.add('hidden');
             reloadWarningTimer = 0;
             reloadWarningEl.classList.add('hidden');
         }
@@ -332,13 +345,25 @@ export function createUIManager(stage, loadout, callbacks) {
         const maxTop = typeof window !== 'undefined' ? window.innerHeight - 30 : 1200;
         tag.el.style.left = `${screen.x}px`;
         tag.el.style.top = `${Math.max(minTop, Math.min(maxTop, screen.y))}px`;
-        tag.hpFill.style.width = `${Math.max(0, (st.hp / st.maxHp) * 100)}%`;
+        const hpWidth = `${Math.max(0, (st.hp / st.maxHp) * 100)}%`;
+        if (tag.lastHpWidth !== hpWidth) {
+            tag.lastHpWidth = hpWidth;
+            tag.hpFill.style.width = hpWidth;
+        }
 
         const suffix = st.guarding ? ' (방어)' : '';
-        tag.labelEl.textContent = `${labelPrefix} ${st.hp}${suffix}`;
+        const labelText = `${labelPrefix} ${st.hp}${suffix}`;
+        if (tag.lastLabelText !== labelText) {
+            tag.lastLabelText = labelText;
+            tag.labelEl.textContent = labelText;
+        }
     }
 
     function renderAIDebug(pc, cameraComp, player, enemy, aiDebug) {
+        const shouldShow = Boolean(aiDebug && enemy && enemy.state.hp > 0);
+        debugCanvas.classList.toggle('hidden', !shouldShow);
+        if (!shouldShow) return;
+
         const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
         const h = typeof window !== 'undefined' ? window.innerHeight : 720;
         if (debugCanvas.width !== w || debugCanvas.height !== h) {
@@ -346,7 +371,6 @@ export function createUIManager(stage, loadout, callbacks) {
             debugCanvas.height = h;
         }
         debugCtx.clearRect(0, 0, w, h);
-        if (!aiDebug || !enemy || enemy.state.hp <= 0) return;
 
         const es = enemy.state;
         const ps = player.state;
@@ -457,26 +481,62 @@ export function createUIManager(stage, loadout, callbacks) {
     function updateBattleHUD(pc, dt, cameraComp, player, enemy, fpsText, aiDebug = null, heartState = null) {
         const ps = player.state;
 
-        pHpText.textContent = `${ps.hp} / ${ps.maxHp}`;
-        pHpFill.style.width = `${Math.max(0, (ps.hp / ps.maxHp) * 100)}%`;
-        pMetaEl.innerHTML = formatUnitPills(ps);
-
-        const hasEnemy = Boolean(enemy);
-        enemyCard.classList.toggle('hidden', !hasEnemy);
-        enemyLegendEl.classList.toggle('hidden', !hasEnemy);
-        if (hasEnemy) {
-            const es = enemy.state;
-            eHpText.textContent = `${es.hp} / ${es.maxHp}`;
-            eHpFill.style.width = `${Math.max(0, (es.hp / es.maxHp) * 100)}%`;
-            eMetaEl.innerHTML = formatUnitPills(es);
+        const nextPHp = `${ps.hp} / ${ps.maxHp}`;
+        if (lastPHpText !== nextPHp) {
+            lastPHpText = nextPHp;
+            pHpText.textContent = nextPHp;
+        }
+        const nextPWidth = `${Math.max(0, (ps.hp / ps.maxHp) * 100)}%`;
+        if (lastPHpWidth !== nextPWidth) {
+            lastPHpWidth = nextPWidth;
+            pHpFill.style.width = nextPWidth;
+        }
+        const nextPMeta = formatUnitPills(ps);
+        if (lastPMetaHtml !== nextPMeta) {
+            lastPMetaHtml = nextPMeta;
+            pMetaEl.innerHTML = nextPMeta;
         }
 
-        if (fpsText) perfEl.textContent = fpsText;
+        const hasEnemy = Boolean(enemy);
+        if (lastEnemyCardHidden !== !hasEnemy) {
+            lastEnemyCardHidden = !hasEnemy;
+            enemyCard.classList.toggle('hidden', !hasEnemy);
+        }
+        if (lastEnemyLegendHidden !== !hasEnemy) {
+            lastEnemyLegendHidden = !hasEnemy;
+            enemyLegendEl.classList.toggle('hidden', !hasEnemy);
+        }
+        if (hasEnemy) {
+            const es = enemy.state;
+            const nextEHp = `${es.hp} / ${es.maxHp}`;
+            if (lastEHpText !== nextEHp) {
+                lastEHpText = nextEHp;
+                eHpText.textContent = nextEHp;
+            }
+            const nextEWidth = `${Math.max(0, (es.hp / es.maxHp) * 100)}%`;
+            if (lastEHpWidth !== nextEWidth) {
+                lastEHpWidth = nextEWidth;
+                eHpFill.style.width = nextEWidth;
+            }
+            const nextEMeta = formatUnitPills(es);
+            if (lastEMetaHtml !== nextEMeta) {
+                lastEMetaHtml = nextEMeta;
+                eMetaEl.innerHTML = nextEMeta;
+            }
+        }
+
+        if (fpsText && lastFpsText !== fpsText) {
+            lastFpsText = fpsText;
+            perfEl.textContent = fpsText;
+        }
 
         // Render minimap: static terrain/walls + heart + player blue dot + enemy red dot
         minimapCtx.drawImage(minimapBase, 0, 0);
         const hasHeart = Boolean(heartState && heartState.active);
-        heartLegendEl.classList.toggle('hidden', !hasHeart);
+        if (lastHeartLegendHidden !== !hasHeart) {
+            lastHeartLegendHidden = !hasHeart;
+            heartLegendEl.classList.toggle('hidden', !hasHeart);
+        }
         if (hasHeart) {
             const hx = (heartState.x / stage.width + 0.5) * minimapW;
             const hy = (heartState.z / stage.depth + 0.5) * minimapH;
@@ -487,9 +547,17 @@ export function createUIManager(stage, loadout, callbacks) {
             minimapCtx.arc(hx, hy, 4.0, 0, Math.PI * 2);
             minimapCtx.fill();
             minimapCtx.stroke();
-            heartStatusEl.textContent = `하트 ${Math.max(1, Math.ceil(heartState.lifeRemaining))}s`;
+            const hTxt = `하트 ${Math.max(1, Math.ceil(heartState.lifeRemaining))}s`;
+            if (lastHeartStatus !== hTxt) {
+                lastHeartStatus = hTxt;
+                heartStatusEl.textContent = hTxt;
+            }
         } else if (heartState) {
-            heartStatusEl.textContent = `다음 하트 ${Math.max(1, Math.ceil(heartState.nextSpawnIn))}s`;
+            const hTxt = `다음 하트 ${Math.max(1, Math.ceil(heartState.nextSpawnIn))}s`;
+            if (lastHeartStatus !== hTxt) {
+                lastHeartStatus = hTxt;
+                heartStatusEl.textContent = hTxt;
+            }
         }
         if (hasEnemy) drawMinimapDot(enemy, '#ff3b3b');
         drawMinimapDot(player, '#2699ff');

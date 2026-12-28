@@ -178,10 +178,22 @@ export function generateWallLayouts(stage) {
                                     }
                                 }
 
+                                let minX = Infinity;
+                                let maxX = -Infinity;
+                                let minZ = Infinity;
+                                let maxZ = -Infinity;
+                                for (const c of worldCells) {
+                                    if (c.x < minX) minX = c.x;
+                                    if (c.x > maxX) maxX = c.x;
+                                    if (c.z < minZ) minZ = c.z;
+                                    if (c.z > maxZ) maxZ = c.z;
+                                }
+
                                 placed = {
                                     side,
                                     type: wallType,
                                     style: (walls.length + wIdx) % 2 === 0 ? 'sandstone' : 'driftwood',
+                                    bounds: { minX, maxX, minZ, maxZ },
                                     cells: worldCells
                                 };
                                 break;

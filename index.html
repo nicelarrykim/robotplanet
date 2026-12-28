@@ -104,9 +104,8 @@
             max-width: 245px;
             padding: 7px 10px;
             border-radius: 12px;
-            background: rgba(12, 28, 44, 0.80);
+            background: rgba(12, 28, 44, 0.90);
             border: 1px solid rgba(255, 255, 255, 0.16);
-            backdrop-filter: blur(6px);
         }
         .minimap-box {
             justify-self: center;
@@ -456,7 +455,7 @@
 <body>
     <canvas id="application-canvas"></canvas>
     <div id="world-overlay"></div>
-    <canvas id="ai-debug-canvas"></canvas>
+    <canvas id="ai-debug-canvas" class="hidden"></canvas>
 
     <!-- Battle HUD -->
     <div id="battle-hud" class="hidden">

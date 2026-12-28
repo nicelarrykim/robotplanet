@@ -1,7 +1,7 @@
 import { WEAPONS } from '../gameData.js';
 import { getShoreZ } from '../stageConfig.js';
 import { hasLineOfSight, pointHitsWall } from '../combatSystem.js';
-import { findDetourPath } from './navGraph.js';
+import { findDetourPath, hasWalkableLine } from './navGraph.js';
 
 export const AI_STATES = {
     POKE: 'POKE',
@@ -85,7 +85,7 @@ function clampToStage(x, z, radius, stage) {
 /**
  * Finds the nearest reachable ground point behind a wall that blocks player LOS.
  */
-function findCoverAnchor(unitPos, playerPos, walls, stage, radius, preferFar = false) {
+function findCoverAnchor(unitPos, playerPos, walls, stage, radius, preferFar = false, currentAnchor = null) {
     const wallCell = stage.wallCellSize || stage.cellSize;
     const offset = wallCell * 0.5 + radius + stage.cellSize * 0.60;
     const awayWeight = preferFar ? 0.70 : 0.25;
@@ -108,6 +108,20 @@ function findCoverAnchor(unitPos, playerPos, walls, stage, radius, preferFar = f
                 bestScore = score;
                 best = { x: cx, z: cz };
             }
+        }
+    }
+
+    // Stickiness bonus: keep valid current cover anchor unless a clearly better spot exists
+    if (
+        currentAnchor &&
+        !pointHitsWall(currentAnchor.x, currentAnchor.z, walls, stage, radius * 0.85) &&
+        !hasLineOfSight(currentAnchor.x, currentAnchor.z, playerPos.x, playerPos.z, walls, stage)
+    ) {
+        const curScore =
+            Math.hypot(currentAnchor.x - unitPos.x, currentAnchor.z - unitPos.z) -
+            Math.hypot(currentAnchor.x - playerPos.x, currentAnchor.z - playerPos.z) * awayWeight;
+        if (!best || bestScore >= curScore - stage.cellSize * 2.2) {
+            return currentAnchor;
         }
     }
 
@@ -223,6 +237,15 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         dodgeCooldown: 0,
         lastPos: { x: unit.state.x, z: unit.state.z },
         stuckTimer: 0,
+        coverCooldownTimer: 0,
+        pathCooldownTimer: 0,
+        cachedGoal: null,
+        cachedWaypoints: null,
+        inCoverHold: false,
+        smoothMove: [0, 0],
+        aimNoiseTimer: 0,
+        targetAimNoiseDeg: 0,
+        currentAimNoiseDeg: 0,
 
         debug: {
             state: AI_STATES.POKE,
@@ -256,6 +279,16 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         controller.dodgeCooldown = 0;
         controller.lastPos = { x: unit.state.x, z: unit.state.z };
         controller.stuckTimer = 0;
+        controller.coverCooldownTimer = 0;
+        controller.pathCooldownTimer = 0;
+        controller.cachedGoal = null;
+        controller.cachedWaypoints = null;
+        controller.inCoverHold = false;
+        controller.smoothMove[0] = 0;
+        controller.smoothMove[1] = 0;
+        controller.aimNoiseTimer = 0;
+        controller.targetAimNoiseDeg = 0;
+        controller.currentAimNoiseDeg = 0;
         controller.debug.anchor = null;
         controller.debug.waypoints = null;
         controller.debug.moveVec = [0, 0];
@@ -300,7 +333,11 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         const moved = Math.hypot(unit.state.x - controller.lastPos.x, unit.state.z - controller.lastPos.z);
         controller.lastPos.x = unit.state.x;
         controller.lastPos.z = unit.state.z;
-        controller.stuckTimer = moved < s * 0.03 ? controller.stuckTimer + dt : 0;
+        if (controller.inCoverHold) {
+            controller.stuckTimer = 0;
+        } else {
+            controller.stuckTimer = moved < s * 0.03 ? controller.stuckTimer + dt : 0;
+        }
 
         if (controller.stuckTimer > 0.45) {
             controller.strafeSign *= -1;
@@ -369,11 +406,16 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
 
         if (nextState !== prevState) {
             controller.anchor = null;
+            controller.coverCooldownTimer = 0;
+            controller.pathCooldownTimer = 0;
+            controller.cachedWaypoints = null;
+            controller.cachedGoal = null;
+            controller.inCoverHold = false;
         }
         controller.state = nextState;
     }
 
-    function computeMoveVector(dt, delayedPlayer, allies, activeBullets, walls, navGraph, heartState) {
+    function computeMoveVector(dt, delayedPlayer, allies, activeBullets, walls, navGraph, heartState, losClear) {
         const st = unit.state;
         const [toPx, toPz, dist] = norm2D(delayedPlayer.x - st.x, delayedPlayer.z - st.z);
         const perpX = -toPz * controller.strafeSign;
@@ -384,6 +426,8 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
             controller.strafeFlipTimer = 1.1 + Math.random() * 1.4;
             controller.strafeSign *= -1;
         }
+        if (controller.coverCooldownTimer > 0) controller.coverCooldownTimer = Math.max(0, controller.coverCooldownTimer - dt);
+        if (controller.pathCooldownTimer > 0) controller.pathCooldownTimer = Math.max(0, controller.pathCooldownTimer - dt);
 
         let desiredX = 0;
         let desiredZ = 0;
@@ -391,6 +435,7 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         let heartDist = Infinity;
 
         if (controller.state === AI_STATES.SEEK_HEART && heartState && heartState.active) {
+            controller.inCoverHold = false;
             controller.anchor = { x: heartState.x, z: heartState.z };
             navGoal = controller.anchor;
             const [hx, hz, hd] = norm2D(heartState.x - st.x, heartState.z - st.z);
@@ -403,26 +448,50 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
             const anchorExposed =
                 controller.anchor &&
                 hasLineOfSight(controller.anchor.x, controller.anchor.z, delayedPlayer.x, delayedPlayer.z, walls, stage);
-            const needNewAnchor =
+            const wantsRefresh =
                 !controller.anchor ||
-                anchorExposed ||
-                (anchorDist < s * 0.65 && (losClear || dist < s * 5.0));
-            if (needNewAnchor) {
-                controller.anchor = findCoverAnchor(st, delayedPlayer, walls, stage, st.radius, preferFar);
+                (controller.coverCooldownTimer <= 0 &&
+                    (anchorExposed || (anchorDist < s * 0.65 && (losClear || dist < s * 5.0))));
+            if (wantsRefresh) {
+                const nextAnchor = findCoverAnchor(
+                    st,
+                    delayedPlayer,
+                    walls,
+                    stage,
+                    st.radius,
+                    preferFar,
+                    controller.anchor
+                );
+                if (nextAnchor !== controller.anchor) {
+                    controller.anchor = nextAnchor;
+                    controller.inCoverHold = false;
+                }
+                controller.coverCooldownTimer = 0.25;
             }
-            navGoal = controller.anchor;
+
             const [ax, az, aDist] = norm2D(controller.anchor.x - st.x, controller.anchor.z - st.z);
-            if (aDist < s * 0.55) {
-                // Keep strafing / leaning back slightly if player closes in
-                const backBias = dist < s * 6.0 ? -0.45 : 0;
-                desiredX = perpX * 0.55 + toPx * backBias;
-                desiredZ = perpZ * 0.55 + toPz * backBias;
+            // Cover arrival hysteresis: hold calm cover once inside 0.55*s until drifting past 1.15*s or exposed
+            if (aDist < s * 0.55 && !losClear) {
+                controller.inCoverHold = true;
+            } else if (aDist > s * 1.15 || losClear || anchorExposed) {
+                controller.inCoverHold = false;
+            }
+
+            if (controller.inCoverHold) {
+                desiredX = 0;
+                desiredZ = 0;
+                navGoal = null;
+            } else if (aDist < s * 0.65 && losClear) {
+                desiredX = -toPx * 0.65 + perpX * 0.35;
+                desiredZ = -toPz * 0.65 + perpZ * 0.35;
                 navGoal = null;
             } else {
-                desiredX = ax + perpX * 0.18;
-                desiredZ = az + perpZ * 0.18;
+                navGoal = controller.anchor;
+                desiredX = ax;
+                desiredZ = az;
             }
         } else if (controller.state === AI_STATES.FLANK) {
+            controller.inCoverHold = false;
             const needNewFlank =
                 !controller.anchor ||
                 Math.hypot(controller.anchor.x - st.x, controller.anchor.z - st.z) < s * 0.75 ||
@@ -443,6 +512,7 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
             desiredX = fx;
             desiredZ = fz;
         } else {
+            controller.inCoverHold = false;
             controller.anchor = null;
             const minD = (controller.role === 'SKIRMISHER' ? preset.maxDistFactor * 0.9 : preset.minDistFactor) * s;
             const maxD = (controller.role === 'SKIRMISHER' ? preset.maxDistFactor * 1.25 : preset.maxDistFactor) * s;
@@ -460,18 +530,41 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
             }
         }
 
-        // Visibility Corner Graph detour when direct corridor to navGoal is blocked by walls
-        let detourWaypoints = null;
-        if (navGoal && navGraph) {
-            const detour = findDetourPath(navGraph, st.x, st.z, navGoal.x, navGoal.z);
-            if (detour && detour.nextPoint) {
-                detourWaypoints = detour.waypoints;
-                const [wx, wz] = norm2D(detour.nextPoint.x - st.x, detour.nextPoint.z - st.z);
+        // Visibility Corner Graph detour cached at 0.20s intervals to prevent per-frame pathfinding spikes
+        if (!navGoal || !navGraph) {
+            controller.cachedWaypoints = null;
+            controller.cachedGoal = null;
+        } else {
+            const goalMoved =
+                !controller.cachedGoal ||
+                Math.hypot(navGoal.x - controller.cachedGoal.x, navGoal.z - controller.cachedGoal.z) > s * 1.2;
+
+            if (goalMoved || controller.pathCooldownTimer <= 0) {
+                const detour = findDetourPath(navGraph, st.x, st.z, navGoal.x, navGoal.z);
+                controller.cachedWaypoints = detour ? detour.waypoints : null;
+                controller.cachedGoal = { x: navGoal.x, z: navGoal.z };
+                controller.pathCooldownTimer = 0.20;
+            } else if (controller.cachedWaypoints && controller.cachedWaypoints.length > 0) {
+                // Skip reached corner nodes immediately between refreshes
+                while (
+                    controller.cachedWaypoints.length > 0 &&
+                    Math.hypot(controller.cachedWaypoints[0].x - st.x, controller.cachedWaypoints[0].z - st.z) < s * 0.50
+                ) {
+                    controller.cachedWaypoints.shift();
+                }
+                if (hasWalkableLine(st.x, st.z, navGoal.x, navGoal.z, walls, stage, navGraph.clearance * 0.85)) {
+                    controller.cachedWaypoints = null;
+                }
+            }
+
+            if (controller.cachedWaypoints && controller.cachedWaypoints.length > 0) {
+                const wp = controller.cachedWaypoints[0];
+                const [wx, wz] = norm2D(wp.x - st.x, wp.z - st.z);
                 desiredX = wx;
                 desiredZ = wz;
             }
         }
-        controller.debug.waypoints = detourWaypoints;
+        controller.debug.waypoints = controller.cachedWaypoints;
 
         // While seeking the heart, weave laterally and keep spacing from the player instead of running face-first
         if (controller.state === AI_STATES.SEEK_HEART && heartDist > s * 1.6 && dist < preset.maxDistFactor * s * 0.95) {
@@ -539,11 +632,33 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
             }
         }
 
-        const [rawX, rawZ] = norm2D(
+        const [rawX, rawZ, rawMag] = norm2D(
             desiredX + controller.dodgeVec[0] + sepX,
             desiredZ + controller.dodgeVec[1] + sepZ
         );
-        const [mx, mz] = steerAroundWalls(st, rawX, rawZ, controller.strafeSign, walls, stage);
+
+        let targetX = 0;
+        let targetZ = 0;
+        if (rawMag > 1e-4) {
+            const [steeredX, steeredZ] = steerAroundWalls(st, rawX, rawZ, controller.strafeSign, walls, stage);
+            targetX = steeredX;
+            targetZ = steeredZ;
+        }
+
+        // Smooth velocity direction to eliminate rapid corner/dodge snapping jitter
+        let mx = 0;
+        let mz = 0;
+        if (targetX === 0 && targetZ === 0) {
+            controller.smoothMove[0] = 0;
+            controller.smoothMove[1] = 0;
+        } else {
+            const blend = Math.min(1, dt * 11);
+            controller.smoothMove[0] += (targetX - controller.smoothMove[0]) * blend;
+            controller.smoothMove[1] += (targetZ - controller.smoothMove[1]) * blend;
+            const [sx, sz, sMag] = norm2D(controller.smoothMove[0], controller.smoothMove[1]);
+            mx = sMag > 0.05 ? sx : targetX;
+            mz = sMag > 0.05 ? sz : targetZ;
+        }
 
         controller.debug.moveVec = [mx, mz];
         controller.debug.dodgeVec = controller.dodgeVec;
@@ -553,7 +668,7 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         return { dirX: mx, dirZ: mz, speedScale };
     }
 
-    function computeAimPoint(delayedPlayer) {
+    function computeAimPoint(dt, delayedPlayer) {
         const st = unit.state;
         const weapon = WEAPONS[st.weapon] || WEAPONS.gun;
         const bSpeed = (weapon.bulletSpeedFactor || 14.5) * s;
@@ -563,13 +678,21 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
         let aimX = delayedPlayer.x + delayedPlayer.vx * tHit;
         let aimZ = delayedPlayer.z + delayedPlayer.vz * tHit;
 
-        const dx = aimX - st.x;
-        const dz = aimZ - st.z;
-        const noiseRad = ((Math.random() * 2 - 1) * preset.aimNoiseDeg * Math.PI) / 180;
+        // Refresh aim error periodically (0.30s) and interpolate smoothly instead of jittering every frame
+        controller.aimNoiseTimer -= dt;
+        if (controller.aimNoiseTimer <= 0) {
+            controller.aimNoiseTimer = 0.28 + Math.random() * 0.14;
+            controller.targetAimNoiseDeg = (Math.random() * 2 - 1) * preset.aimNoiseDeg;
+        }
+        controller.currentAimNoiseDeg += (controller.targetAimNoiseDeg - controller.currentAimNoiseDeg) * Math.min(1, dt * 10);
+
+        const [nx, nz, aLen] = norm2D(aimX - st.x, aimZ - st.z);
+        const safeLen = Math.max(aLen, s * 1.2);
+        const noiseRad = (controller.currentAimNoiseDeg * Math.PI) / 180;
         const cosN = Math.cos(noiseRad);
         const sinN = Math.sin(noiseRad);
-        aimX = st.x + dx * cosN - dz * sinN;
-        aimZ = st.z + dx * sinN + dz * cosN;
+        aimX = st.x + (nx * cosN - nz * sinN) * safeLen;
+        aimZ = st.z + (nx * sinN + nz * cosN) * safeLen;
 
         controller.debug.aimPoint = { x: aimX, z: aimZ };
         return controller.debug.aimPoint;
@@ -610,9 +733,10 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
             activeBullets,
             walls,
             navGraph,
-            heartState
+            heartState,
+            losClear
         );
-        const aimPoint = computeAimPoint(delayedPlayer);
+        const aimPoint = computeAimPoint(dt, delayedPlayer);
 
         unit.update(dt, dirX, dirZ, aimPoint, walls, false, enableAnimations, speedScale);
 

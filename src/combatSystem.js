@@ -6,34 +6,56 @@ export function segmentIntersectsAABB(x1, z1, x2, z2, minX, maxX, minZ, maxZ) {
     const dx = x2 - x1;
     const dz = z2 - z1;
 
-    const checks = [
-        [-dx, x1 - minX],
-        [dx, maxX - x1],
-        [-dz, z1 - minZ],
-        [dz, maxZ - z1]
-    ];
-
-    for (const [p, q] of checks) {
-        if (Math.abs(p) < 1e-8) {
-            if (q < 0) return false;
-        } else {
-            const r = q / p;
-            if (p < 0) {
-                if (r > t1) return false;
-                if (r > t0) t0 = r;
-            } else {
-                if (r < t0) return false;
-                if (r < t1) t1 = r;
-            }
+    if (dx > -1e-8 && dx < 1e-8) {
+        if (x1 < minX || x1 > maxX) return false;
+    } else {
+        const invDx = 1 / dx;
+        let r0 = (minX - x1) * invDx;
+        let r1 = (maxX - x1) * invDx;
+        if (r0 > r1) {
+            const tmp = r0;
+            r0 = r1;
+            r1 = tmp;
         }
+        if (r0 > t0) t0 = r0;
+        if (r1 < t1) t1 = r1;
+        if (t0 > t1) return false;
     }
-    return t0 <= t1;
+
+    if (dz > -1e-8 && dz < 1e-8) {
+        if (z1 < minZ || z1 > maxZ) return false;
+    } else {
+        const invDz = 1 / dz;
+        let r0 = (minZ - z1) * invDz;
+        let r1 = (maxZ - z1) * invDz;
+        if (r0 > r1) {
+            const tmp = r0;
+            r0 = r1;
+            r1 = tmp;
+        }
+        if (r0 > t0) t0 = r0;
+        if (r1 < t1) t1 = r1;
+        if (t0 > t1) return false;
+    }
+
+    return true;
 }
 
 export function hasLineOfSight(x1, z1, x2, z2, walls, stage) {
     const cellHalf = (stage.wallCellSize || stage.cellSize) * 0.485;
-    for (const wall of walls) {
-        for (const c of wall.cells) {
+    for (let w = 0; w < walls.length; w++) {
+        const wall = walls[w];
+        const b = wall.bounds;
+        if (b && !segmentIntersectsAABB(
+            x1, z1, x2, z2,
+            b.minX - cellHalf, b.maxX + cellHalf,
+            b.minZ - cellHalf, b.maxZ + cellHalf
+        )) {
+            continue;
+        }
+        const cells = wall.cells;
+        for (let i = 0; i < cells.length; i++) {
+            const c = cells[i];
             if (segmentIntersectsAABB(
                 x1, z1, x2, z2,
                 c.x - cellHalf, c.x + cellHalf,
@@ -48,8 +70,15 @@ export function hasLineOfSight(x1, z1, x2, z2, walls, stage) {
 
 export function pointHitsWall(x, z, walls, stage, pad = 0) {
     const cellHalf = (stage.wallCellSize || stage.cellSize) * 0.485 + pad;
-    for (const wall of walls) {
-        for (const c of wall.cells) {
+    for (let w = 0; w < walls.length; w++) {
+        const wall = walls[w];
+        const b = wall.bounds;
+        if (b && (x < b.minX - cellHalf || x > b.maxX + cellHalf || z < b.minZ - cellHalf || z > b.maxZ + cellHalf)) {
+            continue;
+        }
+        const cells = wall.cells;
+        for (let i = 0; i < cells.length; i++) {
+            const c = cells[i];
             if (x >= c.x - cellHalf && x <= c.x + cellHalf && z >= c.z - cellHalf && z <= c.z + cellHalf) {
                 return true;
             }
