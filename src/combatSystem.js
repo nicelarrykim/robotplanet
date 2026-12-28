@@ -58,7 +58,7 @@ export function pointHitsWall(x, z, walls, stage, pad = 0) {
     return false;
 }
 
-export function createCombatSystem(pc, app, stage, onFloatingEvent) {
+export function createCombatSystem(pc, app, stage, onFloatingEvent, callbacks = {}) {
     const device = app.graphicsDevice;
     const s = stage.cellSize;
     const fxRoot = new pc.Entity('CombatFXRoot');
@@ -82,6 +82,7 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent) {
     const enemyBulletMat = makeMat(new pc.Color(1.0, 0.42, 0.28), new pc.Color(0.95, 0.28, 0.15));
     const bombProjMat = makeMat(new pc.Color(0.22, 0.22, 0.26), new pc.Color(0.85, 0.25, 0.05));
     const explosionMat = makeMat(new pc.Color(1.0, 0.62, 0.18), new pc.Color(1.0, 0.45, 0.10), 0.72);
+    const muzzleFlashMat = makeMat(new pc.Color(1.0, 0.96, 0.65), new pc.Color(1.0, 0.72, 0.15), 0.92);
     const slashMat = makeMat(new pc.Color(0.9, 0.98, 1.0), new pc.Color(0.55, 0.88, 1.0), 0.75);
     const blockSparkMat = makeMat(new pc.Color(0.45, 0.95, 1.0), new pc.Color(0.35, 0.90, 1.0), 0.85);
 
@@ -103,8 +104,11 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent) {
     const slashMesh = pc.Mesh.fromGeometry(device, new pc.BoxGeometry({
         halfExtents: new pc.Vec3(s * 0.55, s * 0.05, s * 0.22)
     }));
+    const muzzleFlareMesh = pc.Mesh.fromGeometry(device, new pc.BoxGeometry({
+        halfExtents: new pc.Vec3(s * 0.12, s * 0.12, s * 0.42)
+    }));
 
-    for (const m of [bulletMesh, bombMesh, fxSphereMesh, slashMesh]) {
+    for (const m of [bulletMesh, bombMesh, fxSphereMesh, slashMesh, muzzleFlareMesh]) {
         if (typeof m.incRefCount === 'function') {
             m.incRefCount();
         }
@@ -118,6 +122,7 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent) {
     const bombPool = [];
     const sphereBurstPool = new Map();
     const slashPool = [];
+    const flarePool = [];
 
     function acquireBulletEntity(isEnemy) {
         const key = isEnemy ? 'enemy' : 'player';
@@ -158,16 +163,17 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent) {
         return ent;
     }
 
-    function acquireBurstEntity(isSlash, mat) {
-        if (isSlash) {
-            if (slashPool.length > 0) {
-                const ent = slashPool.pop();
+    function acquireBurstEntity(kind, mat) {
+        if (kind === 'slash' || kind === 'flare') {
+            const pool = kind === 'flare' ? flarePool : slashPool;
+            if (pool.length > 0) {
+                const ent = pool.pop();
                 ent.enabled = true;
                 return ent;
             }
-            const ent = new pc.Entity('MeleeSlash');
+            const ent = new pc.Entity(kind === 'flare' ? 'MuzzleFlare' : 'MeleeSlash');
             ent.addComponent('render', {
-                meshInstances: [new pc.MeshInstance(slashMesh, slashMat)],
+                meshInstances: [new pc.MeshInstance(kind === 'flare' ? muzzleFlareMesh : slashMesh, mat)],
                 castShadows: false,
                 receiveShadows: false
             });
@@ -197,7 +203,9 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent) {
 
     function releaseBurst(fx) {
         fx.entity.enabled = false;
-        if (fx.isSlash) {
+        if (fx.kind === 'flare') {
+            flarePool.push(fx.entity);
+        } else if (fx.kind === 'slash') {
             slashPool.push(fx.entity);
         } else {
             let pool = sphereBurstPool.get(fx.mat);
@@ -216,10 +224,27 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent) {
     }
 
     function spawnBurst(x, y, z, startScale, endScale, duration, mat) {
-        const entity = acquireBurstEntity(false, mat);
+        const entity = acquireBurstEntity('sphere', mat);
         entity.setLocalPosition(x, y, z);
         entity.setLocalScale(startScale, startScale, startScale);
-        bursts.push({ entity, mat, isSlash: false, startScale, endScale, age: 0, duration });
+        bursts.push({ entity, mat, kind: 'sphere', startScale, endScale, age: 0, duration });
+    }
+
+    function spawnMuzzleFlash(x, y, z, fx, fz, facingDeg) {
+        spawnBurst(x, y, z, s * 0.24, s * 0.56, 0.085, muzzleFlashMat);
+        const flareEnt = acquireBurstEntity('flare', muzzleFlashMat);
+        flareEnt.setLocalPosition(x + fx * s * 0.22, y, z + fz * s * 0.22);
+        flareEnt.setLocalEulerAngles(0, facingDeg, 0);
+        flareEnt.setLocalScale(1.0, 1.0, 1.0);
+        bursts.push({
+            entity: flareEnt,
+            mat: muzzleFlashMat,
+            kind: 'flare',
+            startScale: 1.0,
+            endScale: 0.25,
+            age: 0,
+            duration: 0.075
+        });
     }
 
     function applyDamage(target, baseDamage) {
@@ -238,6 +263,7 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent) {
         if (unit.state.ammo >= WEAPONS.gun.maxAmmo) return false;
         unit.state.reloadTimer = WEAPONS.gun.reloadTime;
         emitEvent(unit.state.x, unit.state.z, '재장전 중...', 'info');
+        callbacks.onReloadStart?.(unit);
         return true;
     }
 
@@ -255,8 +281,9 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent) {
 
         if (weapon.id === 'gun') {
             if (st.ammo <= 0) {
-                emitEvent(st.x, st.z, '탄약 부족! (우클릭 재장전)', 'warn');
+                emitEvent(st.x, st.z, '장전 필요! (우클릭)', 'warn');
                 st.attackCooldown = 0.25;
+                callbacks.onGunEmpty?.(attacker);
                 return { fired: false, reason: 'empty' };
             }
             st.ammo -= 1;
@@ -270,10 +297,13 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent) {
                 !pointHitsWall(desiredX, desiredZ, walls, stage, s * 0.05);
 
             attacker.breakCamo();
+            attacker.triggerRecoil?.();
+            spawnMuzzleFlash(desiredX, bulletY, desiredZ, fx, fz, st.facingDeg);
+            callbacks.onGunFired?.(attacker, st.ammo === 0);
 
             if (!muzzleClear) {
                 spawnBurst(desiredX, bulletY, desiredZ, s * 0.22, s * 0.55, 0.14, slashMat);
-                return { fired: true, weapon: 'gun' };
+                return { fired: true, weapon: 'gun', ammoEmptyNow: st.ammo === 0 };
             }
 
             const bEntity = acquireBulletEntity(st.isEnemy);
@@ -292,19 +322,19 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent) {
                 maxDist: weapon.bulletRangeFactor * s,
                 damage: weapon.damage
             });
-            return { fired: true, weapon: 'gun' };
+            return { fired: true, weapon: 'gun', ammoEmptyNow: st.ammo === 0 };
         }
 
         if (weapon.id === 'sword' || weapon.id === 'fist') {
             st.attackCooldown = weapon.cooldown;
             st.swingTimer = 0.18;
 
-            const slashEnt = acquireBurstEntity(true, slashMat);
+            const slashEnt = acquireBurstEntity('slash', slashMat);
             slashEnt.setLocalPosition(st.x + fx * s * 0.65, s * 0.48, st.z + fz * s * 0.65);
             slashEnt.setLocalEulerAngles(0, st.facingDeg, 0);
             const scale = weapon.id === 'sword' ? 1.15 : 0.72;
             slashEnt.setLocalScale(scale, 1, scale);
-            bursts.push({ entity: slashEnt, mat: slashMat, isSlash: true, startScale: scale, endScale: scale * 1.2, age: 0, duration: 0.13, keepScaleY: true });
+            bursts.push({ entity: slashEnt, mat: slashMat, kind: 'slash', startScale: scale, endScale: scale * 1.2, age: 0, duration: 0.13, keepScaleY: true });
 
             if (defender && defender.state.hp > 0) {
                 const dx = defender.state.x - st.x;

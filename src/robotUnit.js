@@ -434,6 +434,7 @@ export function createRobotUnit(pc, app, stage, options = {}) {
         reloadTimer: 0,
         attackCooldown: 0,
         swingTimer: 0,
+        recoilTimer: 0,
         guarding: false,
         inWater: false,
         currentSpeedStat: GAME_CONSTANTS.SPEED_LAND,
@@ -547,6 +548,7 @@ export function createRobotUnit(pc, app, stage, options = {}) {
         state.reloadTimer = 0;
         state.attackCooldown = 0;
         state.swingTimer = 0;
+        state.recoilTimer = 0;
         state.guarding = false;
         state.camoActive = false;
         state.camoSuccess = false;
@@ -591,6 +593,10 @@ export function createRobotUnit(pc, app, stage, options = {}) {
         updateCamoAndHitMaterials();
     }
 
+    function triggerRecoil() {
+        state.recoilTimer = 0.085;
+    }
+
     function getForwardVector() {
         const rad = (state.facingDeg * Math.PI) / 180;
         return [Math.sin(rad), Math.cos(rad)];
@@ -608,6 +614,7 @@ export function createRobotUnit(pc, app, stage, options = {}) {
     function update(dt, dirX = 0, dirZ = 0, aimWorld = null, walls = [], guardHeld = false, enableAnimations = true, speedScale = 1.0) {
         if (state.attackCooldown > 0) state.attackCooldown = Math.max(0, state.attackCooldown - dt);
         if (state.swingTimer > 0) state.swingTimer = Math.max(0, state.swingTimer - dt);
+        if (state.recoilTimer > 0) state.recoilTimer = Math.max(0, state.recoilTimer - dt);
         if (state.hitFlashTimer > 0) {
             state.hitFlashTimer = Math.max(0, state.hitFlashTimer - dt);
             if (state.hitFlashTimer === 0) updateCamoAndHitMaterials();
@@ -693,8 +700,9 @@ export function createRobotUnit(pc, app, stage, options = {}) {
             const t = 1 - state.swingTimer / 0.18;
             rightArm.setLocalEulerAngles(-75 + t * 90, 0, 0);
         } else if (state.weapon === 'gun') {
-            // Point arm horizontally forward so gun barrel aligns cleanly along +Z
-            rightArm.setLocalEulerAngles(-90, 0, 0);
+            // Point arm horizontally forward so gun barrel aligns cleanly along +Z, with kickback recoil
+            const kickDeg = state.recoilTimer > 0 ? (state.recoilTimer / 0.085) * 16 : 0;
+            rightArm.setLocalEulerAngles(-90 - kickDeg, 0, 0);
         } else if (hasMove && enableAnimations) {
             rightArm.setLocalEulerAngles(Math.sin(state.walkPhase) * 20, 0, 0);
         } else {
@@ -715,6 +723,7 @@ export function createRobotUnit(pc, app, stage, options = {}) {
         activateCamo,
         breakCamo,
         triggerHitFlash,
+        triggerRecoil,
         getForwardVector,
         setQuality,
         update

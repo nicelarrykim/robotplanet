@@ -182,6 +182,30 @@
         .pill.accent { background: rgba(255, 209, 92, 0.22); color: #ffe08a; }
         .pill.camo-ok { background: rgba(74, 232, 148, 0.24); color: #8dffbe; }
         .pill.camo-fail { background: rgba(255, 92, 92, 0.28); color: #ffb3b3; }
+        .pill.warn { background: rgba(255, 75, 75, 0.28); color: #ffb0b0; border: 1px solid rgba(255, 110, 110, 0.55); }
+        .reload-warning {
+            position: fixed;
+            top: 118px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 10px 22px;
+            border-radius: 999px;
+            background: rgba(165, 26, 26, 0.92);
+            border: 2px solid #ffd15c;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+            color: #fff6d6;
+            font-size: 14px;
+            font-weight: 800;
+            letter-spacing: 0.02em;
+            white-space: nowrap;
+            animation: reload-pulse 0.6s ease-in-out infinite alternate;
+            pointer-events: none;
+            z-index: 12;
+        }
+        @keyframes reload-pulse {
+            from { transform: translateX(-50%) scale(0.98); }
+            to { transform: translateX(-50%) scale(1.04); }
+        }
 
         .hud-controls {
             justify-self: end;
@@ -471,6 +495,10 @@
                 <button id="quality-btn" class="btn secondary" type="button">품질: 저사양</button>
                 <button id="to-menu-btn" class="btn secondary" type="button">메인으로</button>
             </div>
+        </div>
+
+        <div id="reload-warning" class="reload-warning hidden">
+            총알이 없습니다! 마우스 우클릭으로 재장전하세요!
         </div>
 
         <div id="battle-controls-hint" class="hud-bottom">

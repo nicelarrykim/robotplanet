@@ -25,6 +25,7 @@ export function createUIManager(stage, loadout, callbacks) {
     const eMetaEl = document.getElementById('e-meta');
 
     const perfEl = document.getElementById('perf-stats');
+    const reloadWarningEl = document.getElementById('reload-warning');
     const qualityBtn = document.getElementById('quality-btn');
     const debugBtn = document.getElementById('debug-btn');
     const debugCanvas = document.getElementById('ai-debug-canvas');
@@ -44,6 +45,7 @@ export function createUIManager(stage, loadout, callbacks) {
     const resultDesc = document.getElementById('result-desc');
 
     let activeFactoryTab = 'weapon';
+    let reloadWarningTimer = 0;
 
     // Create overhead unit tags
     function makeUnitTag(label, isEnemy) {
@@ -185,6 +187,10 @@ export function createUIManager(stage, loadout, callbacks) {
         battleHud.classList.toggle('hidden', mode !== 'battle');
         worldOverlay.classList.toggle('hidden', mode !== 'battle');
         debugCanvas.classList.toggle('hidden', mode !== 'battle');
+        if (mode !== 'battle') {
+            reloadWarningTimer = 0;
+            reloadWarningEl.classList.add('hidden');
+        }
         if (mode === 'menu') renderLoadoutSummary();
         if (mode === 'factory') renderFactory();
     }
@@ -208,6 +214,8 @@ export function createUIManager(stage, loadout, callbacks) {
         if (st.weapon === 'gun') {
             if (st.reloadTimer > 0) {
                 pills.push(`<span class="pill accent">재장전 ${st.reloadTimer.toFixed(1)}s</span>`);
+            } else if (st.ammo <= 0) {
+                pills.push(`<span class="pill warn">탄약 0/${WEAPONS.gun.maxAmmo} (장전 필요)</span>`);
             } else {
                 pills.push(`<span class="pill">탄약 ${st.ammo}/${WEAPONS.gun.maxAmmo}</span>`);
             }
@@ -471,6 +479,14 @@ export function createUIManager(stage, loadout, callbacks) {
         updateUnitOverlay(pc, enemyTag, enemy, cameraComp, '적');
         renderAIDebug(pc, cameraComp, player, enemy, aiDebug);
 
+        if (ps.reloadTimer > 0 || ps.ammo > 0) {
+            reloadWarningTimer = 0;
+            reloadWarningEl.classList.add('hidden');
+        } else if (reloadWarningTimer > 0) {
+            reloadWarningTimer = Math.max(0, reloadWarningTimer - dt);
+            reloadWarningEl.classList.toggle('hidden', reloadWarningTimer <= 0);
+        }
+
         for (let i = floatingPopups.length - 1; i >= 0; i--) {
             const p = floatingPopups[i];
             p.age += dt;
@@ -490,6 +506,13 @@ export function createUIManager(stage, loadout, callbacks) {
     function clearPopups() {
         for (const p of floatingPopups) p.el.remove();
         floatingPopups.length = 0;
+        reloadWarningTimer = 0;
+        reloadWarningEl.classList.add('hidden');
+    }
+
+    function triggerReloadWarning() {
+        reloadWarningTimer = 1.5;
+        reloadWarningEl.classList.remove('hidden');
     }
 
     // Bind UI buttons
@@ -516,6 +539,7 @@ export function createUIManager(stage, loadout, callbacks) {
         setScreen,
         showResult,
         spawnFloatingPopup,
+        triggerReloadWarning,
         updateMinimapWalls,
         updateBattleHUD,
         clearPopups,

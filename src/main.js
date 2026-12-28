@@ -13,6 +13,7 @@ import { createCombatSystem } from './combatSystem.js';
 import { createCombatDirector } from './ai/combatDirector.js';
 import { createEnemyController } from './ai/enemyAI.js';
 import { buildWallNavGraph } from './ai/navGraph.js';
+import { createSoundFX } from './soundFX.js';
 import { createUIManager } from './uiManager.js';
 
 const stage = createStageConfig(window.innerWidth / Math.max(1, window.innerHeight));
@@ -59,6 +60,7 @@ const mouseScreen = {
 };
 let mouseLeftDown = false;
 const appCanvas = document.getElementById('application-canvas');
+const sfx = createSoundFX();
 
 const ui = createUIManager(stage, playerLoadout, {
     onStartGame: () => {
@@ -396,9 +398,33 @@ async function initEngine() {
         enemy = createRobotUnit(pc, app, stage, { isEnemy: true });
         combatDirector = createCombatDirector();
         enemyAI = createEnemyController(enemy, 'KITER', stage);
-        combat = createCombatSystem(pc, app, stage, (x, z, text, kind) => {
-            ui.spawnFloatingPopup(x, z, text, kind);
-        });
+        combat = createCombatSystem(
+            pc,
+            app,
+            stage,
+            (x, z, text, kind) => {
+                ui.spawnFloatingPopup(x, z, text, kind);
+            },
+            {
+                onGunFired: (unit, emptied) => {
+                    sfx.playGunshot(unit.state.isEnemy);
+                    if (!unit.state.isEnemy && emptied) {
+                        sfx.playReloadNeeded();
+                    }
+                },
+                onGunEmpty: (unit) => {
+                    if (!unit.state.isEnemy) {
+                        sfx.playEmptyClick();
+                        ui.triggerReloadWarning();
+                    }
+                },
+                onReloadStart: (unit) => {
+                    if (!unit.state.isEnemy) {
+                        sfx.playReloadStart();
+                    }
+                }
+            }
+        );
 
         regenerateWalls();
         player.resetForBattle(stage.halfW - stage.cellSize * 2.0, 0, -90, playerLoadout.weapon, playerLoadout.armor);
@@ -519,9 +545,14 @@ window.addEventListener('mousedown', (e) => {
     }
 
     if (e.button === 0) {
+        sfx.unlock();
         mouseLeftDown = true;
+        if (player.state.ammo <= 0 && player.state.reloadTimer <= 0) {
+            ui.triggerReloadWarning();
+        }
         combat.tryAttack(player, enemy, activeWalls);
     } else if (e.button === 2) {
+        sfx.unlock();
         combat.tryReload(player);
     }
 });
