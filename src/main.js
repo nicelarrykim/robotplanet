@@ -1,5 +1,5 @@
-import { createStageConfig } from './stageConfig.js';
-import { RANDOM_ENEMY_ARMORS } from './gameData.js';
+import { createStageConfig, updateStageConfig } from './stageConfig.js';
+import { RANDOM_ENEMY_ARMORS, RESOLUTION_PRESETS, RESOLUTION_STORAGE_KEY } from './gameData.js';
 import {
     createBeachGroundTexture,
     createSandstoneWallTexture,
@@ -17,12 +17,24 @@ import { createHeartSystem } from './heartPickup.js';
 import { createSoundFX } from './soundFX.js';
 import { createUIManager } from './uiManager.js';
 
-const stage = createStageConfig(window.innerWidth / Math.max(1, window.innerHeight));
+function loadSavedResolutionId() {
+    try {
+        const saved = localStorage.getItem(RESOLUTION_STORAGE_KEY);
+        if (saved && RESOLUTION_PRESETS[saved]) return saved;
+    } catch {
+        // Ignore storage restrictions
+    }
+    return '1920x1200';
+}
+
+const initialResolutionId = loadSavedResolutionId();
+const stage = createStageConfig(RESOLUTION_PRESETS[initialResolutionId].aspect);
 
 // Only gun is valid right now; sword & bomb are disabled
 const playerLoadout = {
     weapon: 'gun',
-    armor: 'none'
+    armor: 'none',
+    resolution: initialResolutionId
 };
 
 let highQualityMode = false;
@@ -36,6 +48,7 @@ let app = null;
 let cameraEntity = null;
 let sunLight = null;
 let groundEntity = null;
+let beachTexture = null;
 let waterMat = null;
 let waterEntity = null;
 let cornerPosts = [];
@@ -61,8 +74,47 @@ const mouseScreen = {
     y: window.innerHeight * 0.5
 };
 let mouseLeftDown = false;
+const gameViewportEl = document.getElementById('game-viewport');
 const appCanvas = document.getElementById('application-canvas');
 const sfx = createSoundFX();
+
+function getViewportMetrics() {
+    const preset = RESOLUTION_PRESETS[playerLoadout.resolution] || RESOLUTION_PRESETS['1920x1200'];
+    const winW = Math.max(320, window.innerWidth);
+    const winH = Math.max(240, window.innerHeight);
+    const cssWidth = Math.round(Math.min(winW, winH * preset.aspect));
+    const cssHeight = Math.round(cssWidth / preset.aspect);
+    return {
+        cssWidth,
+        cssHeight,
+        preset
+    };
+}
+
+function applyViewportLayout() {
+    const { cssWidth, cssHeight } = getViewportMetrics();
+    if (gameViewportEl) {
+        gameViewportEl.style.width = `${cssWidth}px`;
+        gameViewportEl.style.height = `${cssHeight}px`;
+    }
+    if (appCanvas) {
+        appCanvas.style.width = `${cssWidth}px`;
+        appCanvas.style.height = `${cssHeight}px`;
+        if (!app) {
+            appCanvas.width = cssWidth;
+            appCanvas.height = cssHeight;
+        }
+    }
+    if (app && app.graphicsDevice) {
+        app.resizeCanvas(cssWidth, cssHeight);
+        if (app.graphicsDevice.width <= 0 || app.graphicsDevice.height <= 0) {
+            app.graphicsDevice.resizeCanvas(Math.max(1, cssWidth), Math.max(1, cssHeight));
+        }
+    }
+    if (cameraEntity?.camera) {
+        fitCameraToStage(cameraEntity, stage, cssWidth, cssHeight);
+    }
+}
 
 const ui = createUIManager(stage, playerLoadout, {
     onStartGame: () => {
@@ -72,6 +124,23 @@ const ui = createUIManager(stage, playerLoadout, {
             return;
         }
         startBattle();
+    },
+    onSelectResolution: (resId) => {
+        const preset = RESOLUTION_PRESETS[resId];
+        if (!preset) return;
+        playerLoadout.resolution = preset.id;
+        try {
+            localStorage.setItem(RESOLUTION_STORAGE_KEY, preset.id);
+        } catch {
+            // Ignore storage restrictions
+        }
+        updateStageConfig(stage, preset.aspect);
+        ui.resizeMinimap();
+        ui.renderLoadoutSummary();
+        applyViewportLayout();
+        if (engineReady) {
+            rebuildArenaForStage();
+        }
     },
     onRegenerateWalls: () => {
         if (engineReady && gameMode === 'battle') regenerateWalls();
@@ -145,7 +214,7 @@ function applyQualitySettings() {
     player.setQuality(highQualityMode);
     enemy.setQuality(highQualityMode);
 
-    app.resizeCanvas();
+    applyViewportLayout();
 }
 
 function updateMouseAimWorld() {
@@ -228,9 +297,144 @@ async function loadPlayCanvasModule() {
     }
 }
 
+function rebuildArenaForStage() {
+    const device = app.graphicsDevice;
+
+    groundEntity?.destroy();
+    waterEntity?.destroy();
+    beachTexture?.destroy();
+    for (const post of cornerPosts) post.destroy();
+    cornerPosts = [];
+    player?.destroy();
+    enemy?.destroy();
+    combat?.destroy();
+    hearts?.destroy();
+
+    const totalW = stage.width * stage.surroundScaleX;
+    const totalD = stage.depth * stage.surroundScaleZ;
+
+    beachTexture = createBeachGroundTexture(pc, device, stage);
+    const groundMat = new pc.StandardMaterial();
+    groundMat.diffuse = new pc.Color(1, 1, 1);
+    groundMat.diffuseMap = beachTexture;
+    groundMat.gloss = 0.08;
+    groundMat.metalness = 0.0;
+    groundMat.useMetalness = false;
+    groundMat.update();
+
+    const groundMesh = createGroundQuadMesh(device, -totalW * 0.5, totalW * 0.5, -totalD * 0.5, totalD * 0.5);
+    groundEntity = new pc.Entity('BeachGround');
+    groundEntity.addComponent('render', {
+        meshInstances: [new pc.MeshInstance(groundMesh, groundMat)],
+        castShadows: false,
+        receiveShadows: false
+    });
+    app.root.addChild(groundEntity);
+
+    waterMat = createWaterWaveMaterial(pc, stage);
+    const waterMesh = createGroundQuadMesh(device, -totalW * 0.5, totalW * 0.5, stage.depth * 0.20, totalD * 0.5);
+    waterEntity = new pc.Entity('WaterWaves');
+    waterEntity.setLocalPosition(0, 0.025, 0);
+    waterEntity.addComponent('render', {
+        meshInstances: [new pc.MeshInstance(waterMesh, waterMat)],
+        castShadows: false,
+        receiveShadows: false
+    });
+    waterEntity.enabled = false;
+    app.root.addChild(waterEntity);
+
+    const postMat = new pc.StandardMaterial();
+    postMat.diffuse = new pc.Color(0.58, 0.36, 0.20);
+    postMat.gloss = 0.12;
+    postMat.update();
+
+    const postMesh = pc.Mesh.fromGeometry(device, new pc.CylinderGeometry({
+        radius: stage.cellSize * 0.16,
+        height: stage.wallHeight * 0.55,
+        heightSegments: 1,
+        capSegments: 10
+    }));
+
+    const cornerCoords = [
+        [-stage.halfW, -stage.halfD],
+        [stage.halfW, -stage.halfD],
+        [-stage.halfW, stage.halfD],
+        [stage.halfW, stage.halfD]
+    ];
+    for (let i = 0; i < cornerCoords.length; i++) {
+        const [cx, cz] = cornerCoords[i];
+        const post = new pc.Entity(`StageCorner_${i}`);
+        post.setLocalPosition(cx, stage.wallHeight * 0.275, cz);
+        post.addComponent('render', {
+            meshInstances: [new pc.MeshInstance(postMesh, postMat)],
+            castShadows: false,
+            receiveShadows: false
+        });
+        app.root.addChild(post);
+        cornerPosts.push(post);
+    }
+
+    player = createRobotUnit(pc, app, stage, { isEnemy: false });
+    enemy = createRobotUnit(pc, app, stage, { isEnemy: true });
+    combatDirector = createCombatDirector();
+    enemyAI = createEnemyController(enemy, 'KITER', stage);
+    combat = createCombatSystem(
+        pc,
+        app,
+        stage,
+        (x, z, text, kind) => {
+            ui.spawnFloatingPopup(x, z, text, kind);
+        },
+        {
+            onGunFired: (unit, emptied) => {
+                sfx.playGunshot(unit.state.isEnemy);
+                if (!unit.state.isEnemy && emptied) {
+                    sfx.playReloadNeeded();
+                }
+            },
+            onGunEmpty: (unit) => {
+                if (!unit.state.isEnemy) {
+                    sfx.playEmptyClick();
+                    ui.triggerReloadWarning();
+                }
+            },
+            onReloadStart: (unit) => {
+                if (!unit.state.isEnemy) {
+                    sfx.playReloadStart();
+                }
+            }
+        }
+    );
+
+    hearts = createHeartSystem(pc, app, stage, {
+        onSpawn: (pos) => {
+            sfx.playHeartSpawn();
+            ui.spawnFloatingPopup(pos.x, pos.z, '에너지 하트 등장! (+30)', 'heal');
+        },
+        onPickup: (unit, gained, pos) => {
+            sfx.playHeartPickup(unit.state.isEnemy);
+            const who = unit.state.isEnemy ? '적' : '나';
+            const label = gained > 0 ? `${who} +${gained} 에너지!` : `${who} 하트 획득!`;
+            ui.spawnFloatingPopup(pos.x, pos.z, label, 'heal');
+        },
+        onExpire: (pos) => {
+            ui.spawnFloatingPopup(pos.x, pos.z, '하트 소멸', 'info');
+        }
+    });
+
+    regenerateWalls();
+    player.resetForBattle(stage.halfW - stage.cellSize * 2.0, 0, -90, playerLoadout.weapon, playerLoadout.armor);
+    enemy.resetForBattle(-stage.halfW + stage.cellSize * 2.0, 0, 90, 'gun', 'standard');
+    enemyAI.reset();
+    hearts.reset();
+    applyQualitySettings();
+}
+
 async function initEngine() {
     try {
         pc = await loadPlayCanvasModule();
+
+        applyViewportLayout();
 
         const canvas = document.getElementById('application-canvas');
         try {
@@ -252,8 +456,9 @@ async function initEngine() {
             });
         }
 
-        app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
+        app.setCanvasFillMode(pc.FILLMODE_NONE);
         app.setCanvasResolution(pc.RESOLUTION_AUTO);
+        applyViewportLayout();
 
         cameraEntity = new pc.Entity('MainCamera');
         cameraEntity.addComponent('camera', {
@@ -264,7 +469,6 @@ async function initEngine() {
             toneMapping: pc.TONEMAP_FILMIC
         });
         app.root.addChild(cameraEntity);
-        fitCameraToStage(cameraEntity, stage, window.innerWidth, window.innerHeight);
 
         app.scene.ambientLight.set(0.56, 0.62, 0.68);
 
@@ -285,71 +489,6 @@ async function initEngine() {
         app.root.addChild(sunLight);
 
         const device = app.graphicsDevice;
-        const totalW = stage.width * stage.surroundScaleX;
-        const totalD = stage.depth * stage.surroundScaleZ;
-
-        const beachTexture = createBeachGroundTexture(pc, device, stage);
-        const groundMat = new pc.StandardMaterial();
-        groundMat.diffuse = new pc.Color(1, 1, 1);
-        groundMat.diffuseMap = beachTexture;
-        groundMat.gloss = 0.08;
-        groundMat.metalness = 0.0;
-        groundMat.useMetalness = false;
-        groundMat.update();
-
-        const groundMesh = createGroundQuadMesh(device, -totalW * 0.5, totalW * 0.5, -totalD * 0.5, totalD * 0.5);
-        groundEntity = new pc.Entity('BeachGround');
-        groundEntity.addComponent('render', {
-            meshInstances: [new pc.MeshInstance(groundMesh, groundMat)],
-            castShadows: false,
-            receiveShadows: false
-        });
-        app.root.addChild(groundEntity);
-
-        waterMat = createWaterWaveMaterial(pc, stage);
-        const waterMesh = createGroundQuadMesh(device, -totalW * 0.5, totalW * 0.5, stage.depth * 0.20, totalD * 0.5);
-        waterEntity = new pc.Entity('WaterWaves');
-        waterEntity.setLocalPosition(0, 0.025, 0);
-        waterEntity.addComponent('render', {
-            meshInstances: [new pc.MeshInstance(waterMesh, waterMat)],
-            castShadows: false,
-            receiveShadows: false
-        });
-        waterEntity.enabled = false;
-        app.root.addChild(waterEntity);
-
-        const postMat = new pc.StandardMaterial();
-        postMat.diffuse = new pc.Color(0.58, 0.36, 0.20);
-        postMat.gloss = 0.12;
-        postMat.update();
-
-        const postMesh = pc.Mesh.fromGeometry(device, new pc.CylinderGeometry({
-            radius: stage.cellSize * 0.16,
-            height: stage.wallHeight * 0.55,
-            heightSegments: 1,
-            capSegments: 10
-        }));
-
-        const cornerCoords = [
-            [-stage.halfW, -stage.halfD],
-            [stage.halfW, -stage.halfD],
-            [-stage.halfW, stage.halfD],
-            [stage.halfW, stage.halfD]
-        ];
-        cornerPosts = [];
-        for (let i = 0; i < cornerCoords.length; i++) {
-            const [cx, cz] = cornerCoords[i];
-            const post = new pc.Entity(`StageCorner_${i}`);
-            post.setLocalPosition(cx, stage.wallHeight * 0.275, cz);
-            post.addComponent('render', {
-                meshInstances: [new pc.MeshInstance(postMesh, postMat)],
-                castShadows: false,
-                receiveShadows: false
-            });
-            app.root.addChild(post);
-            cornerPosts.push(post);
-        }
-
         const sandstoneTex = createSandstoneWallTexture(pc, device);
         const driftwoodTex = createDriftwoodWallTexture(pc, device);
 
@@ -398,60 +537,7 @@ async function initEngine() {
         wallContainer = new pc.Entity('WallsContainer');
         app.root.addChild(wallContainer);
 
-        player = createRobotUnit(pc, app, stage, { isEnemy: false });
-        enemy = createRobotUnit(pc, app, stage, { isEnemy: true });
-        combatDirector = createCombatDirector();
-        enemyAI = createEnemyController(enemy, 'KITER', stage);
-        combat = createCombatSystem(
-            pc,
-            app,
-            stage,
-            (x, z, text, kind) => {
-                ui.spawnFloatingPopup(x, z, text, kind);
-            },
-            {
-                onGunFired: (unit, emptied) => {
-                    sfx.playGunshot(unit.state.isEnemy);
-                    if (!unit.state.isEnemy && emptied) {
-                        sfx.playReloadNeeded();
-                    }
-                },
-                onGunEmpty: (unit) => {
-                    if (!unit.state.isEnemy) {
-                        sfx.playEmptyClick();
-                        ui.triggerReloadWarning();
-                    }
-                },
-                onReloadStart: (unit) => {
-                    if (!unit.state.isEnemy) {
-                        sfx.playReloadStart();
-                    }
-                }
-            }
-        );
-
-        hearts = createHeartSystem(pc, app, stage, {
-            onSpawn: (pos) => {
-                sfx.playHeartSpawn();
-                ui.spawnFloatingPopup(pos.x, pos.z, '에너지 하트 등장! (+30)', 'heal');
-            },
-            onPickup: (unit, gained, pos) => {
-                sfx.playHeartPickup(unit.state.isEnemy);
-                const who = unit.state.isEnemy ? '적' : '나';
-                const label = gained > 0 ? `${who} +${gained} 에너지!` : `${who} 하트 획득!`;
-                ui.spawnFloatingPopup(pos.x, pos.z, label, 'heal');
-            },
-            onExpire: (pos) => {
-                ui.spawnFloatingPopup(pos.x, pos.z, '하트 소멸', 'info');
-            }
-        });
-
-        regenerateWalls();
-        player.resetForBattle(stage.halfW - stage.cellSize * 2.0, 0, -90, playerLoadout.weapon, playerLoadout.armor);
-        enemy.resetForBattle(-stage.halfW + stage.cellSize * 2.0, 0, 90, 'gun', 'standard');
-        enemyAI.reset();
-        hearts.reset();
-        applyQualitySettings();
+        rebuildArenaForStage();
 
         let elapsed = 0;
         let fpsAccum = 0;
@@ -534,6 +620,8 @@ async function initEngine() {
 
         app.start();
         engineReady = true;
+        applyViewportLayout();
+        requestAnimationFrame(() => applyViewportLayout());
         ui.setEngineStatus('아레나 준비 완료 — 게임 시작 또는 공장을 선택하세요.');
 
         if (pendingStart && gameMode === 'menu') {
@@ -546,9 +634,14 @@ async function initEngine() {
     }
 }
 
+function updateMouseScreenFromEvent(e) {
+    const rect = appCanvas.getBoundingClientRect();
+    mouseScreen.x = e.clientX - rect.left;
+    mouseScreen.y = e.clientY - rect.top;
+}
+
 window.addEventListener('mousemove', (e) => {
-    mouseScreen.x = e.clientX;
-    mouseScreen.y = e.clientY;
+    updateMouseScreenFromEvent(e);
 });
 
 window.addEventListener('mousedown', (e) => {
@@ -557,8 +650,7 @@ window.addEventListener('mousedown', (e) => {
         return;
     }
 
-    mouseScreen.x = e.clientX;
-    mouseScreen.y = e.clientY;
+    updateMouseScreenFromEvent(e);
 
     const aimWorld = updateMouseAimWorld();
     if (aimWorld) {
@@ -640,9 +732,11 @@ window.addEventListener('blur', () => {
 });
 
 window.addEventListener('resize', () => {
-    if (!engineReady) return;
-    app.resizeCanvas();
-    fitCameraToStage(cameraEntity, stage, window.innerWidth, window.innerHeight);
+    if (!engineReady) {
+        applyViewportLayout();
+        return;
+    }
+    applyViewportLayout();
 });
 
 initEngine();

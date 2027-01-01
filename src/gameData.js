@@ -1,3 +1,24 @@
+export const RESOLUTION_STORAGE_KEY = 'robotplanet_resolution';
+
+export const RESOLUTION_PRESETS = {
+    '1920x1200': {
+        id: '1920x1200',
+        label: '1920 × 1200',
+        subLabel: '16:10 와이드',
+        width: 1920,
+        height: 1200,
+        aspect: 1920 / 1200
+    },
+    '1440x1080': {
+        id: '1440x1080',
+        label: '1440 × 1080',
+        subLabel: '4:3 클래식',
+        width: 1440,
+        height: 1080,
+        aspect: 1440 / 1080
+    }
+};
+
 export const GAME_CONSTANTS = {
     MAX_HP: 100,
     SPEED_LAND: 10,

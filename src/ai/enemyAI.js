@@ -671,7 +671,7 @@ export function createEnemyController(unit, presetName = 'KITER', stage) {
     function computeAimPoint(dt, delayedPlayer) {
         const st = unit.state;
         const weapon = WEAPONS[st.weapon] || WEAPONS.gun;
-        const bSpeed = (weapon.bulletSpeedFactor || 14.5) * s;
+        const bSpeed = (weapon.bulletSpeedFactor || 14.5) * s * (st.isEnemy ? 0.5 : 1.0);
         const dist = Math.hypot(delayedPlayer.x - st.x, delayedPlayer.z - st.z);
         const tHit = (dist / Math.max(1, bSpeed)) * preset.leadFactor;
 

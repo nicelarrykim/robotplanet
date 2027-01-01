@@ -12,21 +12,34 @@
             width: 100%;
             height: 100%;
             overflow: hidden;
-            background: #0d6e96;
+            background: #061420;
             font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
             user-select: none;
             color: #f6fbff;
         }
-        #application-canvas {
-            display: block;
+        #game-viewport {
+            position: fixed;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
             width: 100vw;
             height: 100vh;
+            overflow: hidden;
+            background: #0d6e96;
+            box-shadow: 0 0 40px rgba(0, 0, 0, 0.55);
+        }
+        #application-canvas {
+            position: absolute;
+            inset: 0;
+            display: block;
+            width: 100%;
+            height: 100%;
         }
         .hidden { display: none !important; }
 
         /* Floating unit overhead bars & damage popups */
         #world-overlay, #ai-debug-canvas {
-            position: fixed;
+            position: absolute;
             inset: 0;
             pointer-events: none;
             overflow: hidden;
@@ -351,6 +364,44 @@
             justify-content: center;
             gap: 12px;
         }
+        .resolution-picker {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 18px;
+        }
+        .resolution-label {
+            font-size: 12px;
+            font-weight: 700;
+            color: #a9d0e8;
+        }
+        .resolution-options {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .res-btn {
+            appearance: none;
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            border-radius: 10px;
+            padding: 8px 14px;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+            background: rgba(255, 255, 255, 0.08);
+            color: #d6ecfa;
+            transition: background 0.15s ease, border-color 0.15s ease;
+        }
+        .res-btn:hover {
+            background: rgba(255, 255, 255, 0.16);
+        }
+        .res-btn.active {
+            background: rgba(66, 232, 255, 0.20);
+            border-color: #42e8ff;
+            color: #ffffff;
+        }
 
         /* Factory Tabs & Grid */
         .factory-header {
@@ -453,9 +504,11 @@
     </script>
 </head>
 <body>
-    <canvas id="application-canvas"></canvas>
-    <div id="world-overlay"></div>
-    <canvas id="ai-debug-canvas" class="hidden"></canvas>
+    <div id="game-viewport">
+        <canvas id="application-canvas" width="1920" height="1200"></canvas>
+        <div id="world-overlay"></div>
+        <canvas id="ai-debug-canvas" class="hidden"></canvas>
+    </div>
 
     <!-- Battle HUD -->
     <div id="battle-hud" class="hidden">
@@ -515,6 +568,10 @@
             <h1>ROBOT PLANET</h1>
             <p class="subtitle">마을 공장에서 무기와 갑옷을 장착하고 해변 아레나에 출격하세요.</p>
             <div id="main-loadout" class="loadout-summary"></div>
+            <div class="resolution-picker">
+                <span class="resolution-label">게임 해상도 (선택 시 자동 저장)</span>
+                <div id="resolution-options" class="resolution-options"></div>
+            </div>
             <div class="main-actions">
                 <button id="start-game-btn" class="btn primary-lg" type="button">게임 시작</button>
                 <button id="open-factory-btn" class="btn secondary-lg" type="button">공장</button>

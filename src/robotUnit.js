@@ -133,7 +133,7 @@ export function createRobotUnit(pc, app, stage, options = {}) {
     const isEnemy = Boolean(options.isEnemy);
     const device = app.graphicsDevice;
     const s = stage.cellSize;
-    const UNIT_SCALE = 2.0;
+    const UNIT_SCALE = 1.0;
     const vs = s * UNIT_SCALE;
     const radius = vs * 0.30;
 
@@ -660,7 +660,8 @@ export function createRobotUnit(pc, app, stage, options = {}) {
             ? GAME_CONSTANTS.SPEED_WATER
             : GAME_CONSTANTS.SPEED_LAND;
 
-        const worldSpeed = s * 0.6975 * state.currentSpeedStat * speedScale;
+        const roleSpeedMult = isEnemy ? 0.5 : 1.0;
+        const worldSpeed = s * 0.6975 * state.currentSpeedStat * speedScale * roleSpeedMult;
         const mag = Math.hypot(dirX, dirZ);
         const hasMove = mag > 0.01;
 
@@ -734,6 +735,7 @@ export function createRobotUnit(pc, app, stage, options = {}) {
         triggerRecoil,
         getForwardVector,
         setQuality,
-        update
+        update,
+        destroy: () => root.destroy()
     };
 }

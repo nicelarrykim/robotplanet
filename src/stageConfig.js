@@ -5,10 +5,10 @@
  *   z in [-depth / 2, +depth / 2]   (top sand -> bottom ocean)
  */
 
-export function createStageConfig(viewportAspect) {
-    const clampedAspect = Math.max(1.15, Math.min(2.15, viewportAspect || 16 / 9));
+function computeStageMetrics(viewportAspect) {
+    const clampedAspect = Math.max(1.15, Math.min(2.15, viewportAspect || 1920 / 1200));
     const depth = 24;
-    const width = Math.round(depth * clampedAspect * 2) / 2;
+    const width = Math.round(depth * clampedAspect * 10) / 10;
 
     // Center path width is 1/20 of stage width
     const pathWidth = width / 20;
@@ -32,6 +32,14 @@ export function createStageConfig(viewportAspect) {
         surroundScaleX: 1.55,
         surroundScaleZ: 1.65
     };
+}
+
+export function createStageConfig(viewportAspect = 1920 / 1200) {
+    return computeStageMetrics(viewportAspect);
+}
+
+export function updateStageConfig(stage, viewportAspect) {
+    return Object.assign(stage, computeStageMetrics(viewportAspect));
 }
 
 /**
@@ -108,25 +116,25 @@ function makeUBend(widthSegs, sideSegs) {
 }
 
 /**
- * Modular grid templates (wallCellSize = 0.55 * cellSize) producing ~2x longer walls:
- *   - straight : 1자벽 (14..18 subcells = ~7.7..9.9 cellSizes)
+ * Modular grid templates (wallCellSize = 0.48 * cellSize) at ~2/3 length:
+ *   - straight : 1자벽 (10..13 subcells)
  *   - bend1    : 한번 꺽인벽 (L / ㄱ shape)
  *   - bend2    : 두번 꺽인벽 (Z / ㄹ / ㄷ shape)
  */
 export const WALL_TEMPLATES = {
     straight: [
-        makeLine(15),
-        makeLine(17),
-        makeLine(19)
+        makeLine(10),
+        makeLine(11),
+        makeLine(13)
     ],
     bend1: [
-        makeBend1(10, 7),
-        makeBend1(11, 7),
-        makeBend1(9, 8)
+        makeBend1(7, 5),
+        makeBend1(8, 5),
+        makeBend1(6, 5)
     ],
     bend2: [
-        makeZBend(7, 5, 6),
-        makeZBend(6, 6, 6),
-        makeUBend(9, 5)
+        makeZBend(5, 3, 4),
+        makeZBend(4, 4, 4),
+        makeUBend(6, 3)
     ]
 };

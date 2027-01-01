@@ -212,6 +212,7 @@ export function createHeartSystem(pc, app, stage, callbacks = {}) {
         state,
         reset,
         update,
+        destroy: () => root.destroy(),
         getState: () => ({
             active: state.active,
             x: state.x,

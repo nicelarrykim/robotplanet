@@ -1,4 +1,4 @@
-import { WEAPONS, ARMORS, FACTORY_TABS } from './gameData.js';
+import { WEAPONS, ARMORS, FACTORY_TABS, RESOLUTION_PRESETS } from './gameData.js';
 import { getShoreV, getPathCenterU, getPathHalfWidthU } from './stageConfig.js';
 
 export function createUIManager(stage, loadout, callbacks) {
@@ -10,6 +10,7 @@ export function createUIManager(stage, loadout, callbacks) {
     const engineStatusEl = document.getElementById('engine-status');
 
     const mainLoadoutEl = document.getElementById('main-loadout');
+    const resolutionOptionsEl = document.getElementById('resolution-options');
     const factoryTabsEl = document.getElementById('factory-tabs');
     const factoryContentEl = document.getElementById('factory-content');
     const factoryLoadoutBadge = document.getElementById('factory-loadout-badge');
@@ -36,12 +37,18 @@ export function createUIManager(stage, loadout, callbacks) {
     const minimapCtx = minimapCanvas.getContext('2d');
     const minimapBase = document.createElement('canvas');
     const minimapW = 160;
-    const minimapH = Math.max(76, Math.round(minimapW * (stage.depth / stage.width)));
+    let minimapH = Math.max(76, Math.round(minimapW * (stage.depth / stage.width)));
     minimapCanvas.width = minimapW;
     minimapCanvas.height = minimapH;
     minimapBase.width = minimapW;
     minimapBase.height = minimapH;
     const minimapBaseCtx = minimapBase.getContext('2d');
+
+    function resizeMinimap() {
+        minimapH = Math.max(76, Math.round(minimapW * (stage.depth / stage.width)));
+        minimapCanvas.height = minimapH;
+        minimapBase.height = minimapH;
+    }
     const resultBadge = document.getElementById('result-badge');
     const resultTitle = document.getElementById('result-title');
     const resultDesc = document.getElementById('result-desc');
@@ -102,20 +109,39 @@ export function createUIManager(stage, loadout, callbacks) {
         floatingPopups.push({
             el,
             worldX,
-            worldY: stage.cellSize * 2.8,
+            worldY: stage.cellSize * 1.5,
             worldZ,
             age: 0,
             duration: 0.9
         });
     }
 
+    function renderResolutionOptions() {
+        if (!resolutionOptionsEl) return;
+        resolutionOptionsEl.innerHTML = '';
+        for (const preset of Object.values(RESOLUTION_PRESETS)) {
+            const active = loadout.resolution === preset.id;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `res-btn ${active ? 'active' : ''}`;
+            btn.textContent = `${preset.label} (${preset.subLabel})`;
+            btn.addEventListener('click', () => {
+                callbacks.onSelectResolution?.(preset.id);
+            });
+            resolutionOptionsEl.appendChild(btn);
+        }
+    }
+
     function renderLoadoutSummary() {
         const w = WEAPONS[loadout.weapon] || WEAPONS.gun;
         const a = ARMORS[loadout.armor] || ARMORS.none;
+        const res = RESOLUTION_PRESETS[loadout.resolution] || RESOLUTION_PRESETS['1920x1200'];
         mainLoadoutEl.innerHTML = `
             <div class="loadout-chip">무기: <strong>${w.name}</strong> (데미지 ${w.damage})</div>
             <div class="loadout-chip">갑옷: <strong>${a.name}</strong></div>
+            <div class="loadout-chip">해상도: <strong>${res.label}</strong></div>
         `;
+        renderResolutionOptions();
         factoryLoadoutBadge.textContent = `현재 장착 — 무기: ${w.name} / 갑옷: ${a.name}`;
     }
 
@@ -342,7 +368,7 @@ export function createUIManager(stage, loadout, callbacks) {
         const tagWorldY = st.visualHeight ? st.visualHeight * 1.06 : stage.wallHeight * 1.38;
         const screen = projectToScreen(pc, cameraComp, entityPos.x, tagWorldY, entityPos.z);
         const minTop = 64;
-        const maxTop = typeof window !== 'undefined' ? window.innerHeight - 30 : 1200;
+        const maxTop = (worldOverlay.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 1200)) - 30;
         tag.el.style.left = `${screen.x}px`;
         tag.el.style.top = `${Math.max(minTop, Math.min(maxTop, screen.y))}px`;
         const hpWidth = `${Math.max(0, (st.hp / st.maxHp) * 100)}%`;
@@ -364,8 +390,8 @@ export function createUIManager(stage, loadout, callbacks) {
         debugCanvas.classList.toggle('hidden', !shouldShow);
         if (!shouldShow) return;
 
-        const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
-        const h = typeof window !== 'undefined' ? window.innerHeight : 720;
+        const w = debugCanvas.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
+        const h = debugCanvas.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720);
         if (debugCanvas.width !== w || debugCanvas.height !== h) {
             debugCanvas.width = w;
             debugCanvas.height = h;
@@ -627,6 +653,8 @@ export function createUIManager(stage, loadout, callbacks) {
         showResult,
         spawnFloatingPopup,
         triggerReloadWarning,
+        resizeMinimap,
+        renderLoadoutSummary,
         updateMinimapWalls,
         updateBattleHUD,
         clearPopups,

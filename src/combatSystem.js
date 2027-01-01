@@ -116,7 +116,7 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent, callbacks = 
     const blockSparkMat = makeMat(new pc.Color(0.45, 0.95, 1.0), new pc.Color(0.35, 0.90, 1.0), 0.85);
 
     const bulletMesh = pc.Mesh.fromGeometry(device, new pc.SphereGeometry({
-        radius: s * 0.18,
+        radius: s * 0.12,
         latitudeBands: 8,
         longitudeBands: 10
     }));
@@ -318,8 +318,8 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent, callbacks = 
             st.ammo -= 1;
             st.attackCooldown = weapon.cooldown;
 
-            const bulletY = s * 0.90;
-            const muzzleDist = st.radius + s * 0.28;
+            const bulletY = s * 0.46;
+            const muzzleDist = st.radius + s * 0.20;
             const desiredX = st.x + fx * muzzleDist;
             const desiredZ = st.z + fz * muzzleDist;
             const muzzleClear = hasLineOfSight(st.x, st.z, desiredX, desiredZ, walls, stage) &&
@@ -338,7 +338,7 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent, callbacks = 
             const bEntity = acquireBulletEntity(st.isEnemy);
             bEntity.setLocalPosition(desiredX, bulletY, desiredZ);
 
-            const bSpeed = weapon.bulletSpeedFactor * s;
+            const bSpeed = weapon.bulletSpeedFactor * s * (st.isEnemy ? 0.5 : 1.0);
             bullets.push({
                 entity: bEntity,
                 ownerIsEnemy: st.isEnemy,
@@ -454,7 +454,7 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent, callbacks = 
                 const target = b.ownerIsEnemy ? player : enemy;
                 if (target && target.state.hp > 0) {
                     const dist = Math.hypot(b.x - target.state.x, b.z - target.state.z);
-                    if (dist <= target.state.radius + s * 0.18) {
+                    if (dist <= target.state.radius + s * 0.12) {
                         let blocked = false;
                         if (target.state.guarding && target.state.weapon === 'sword') {
                             const [tx, tz] = target.getForwardVector();
@@ -527,6 +527,7 @@ export function createCombatSystem(pc, app, stage, onFloatingEvent, callbacks = 
         tryReload,
         getActiveBullets: () => bullets,
         clearAll,
-        update
+        update,
+        destroy: () => fxRoot.destroy()
     };
 }
